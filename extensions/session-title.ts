@@ -1,17 +1,25 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const CHEAP_MODEL_IDS = ["gpt-5.4-nano", "gpt-5.4-mini", "gemini-3-flash", "claude-haiku-4-5"];
+const SUBSCRIPTION_MODEL_KEYS = ["openai-codex/gpt-5.3-codex-spark"];
 const MAX_CONTEXT_CHARS = 24_000;
 
-type NamedModel = { id: string };
+type NamedModel = { provider: string; id: string };
 type MessageEntry = {
 	type: string;
 	message?: { role?: string; content?: unknown };
 };
 
-export function titleModelCandidates<T extends NamedModel>(available: readonly T[], active?: T): T[] {
-	const models = CHEAP_MODEL_IDS.flatMap((id) => available.find((candidate) => candidate.id === id) ?? []);
-	if (active && !models.includes(active)) models.push(active);
+export function titleModelCandidates<T extends NamedModel>(
+	available: readonly T[],
+	active: T | undefined,
+	isUsingOAuth: (model: T) => boolean,
+): T[] {
+	const models = SUBSCRIPTION_MODEL_KEYS.flatMap((key) =>
+		available.find((candidate) => `${candidate.provider}/${candidate.id}` === key) ?? []
+	).filter(isUsingOAuth);
+	if (active && isUsingOAuth(active) && !models.includes(active)) {
+		models.push(active);
+	}
 	return models;
 }
 
@@ -47,9 +55,12 @@ function cleanTitle(value: string): string {
 }
 
 async function generateTitle(ctx: ExtensionContext, transcript: string): Promise<string> {
-	const model = titleModelCandidates(ctx.modelRegistry.getAvailable(), ctx.model)
-		.find((candidate) => ctx.modelRegistry.hasConfiguredAuth(candidate));
-	if (!model) throw new Error("No authenticated model available for session naming");
+	const model = titleModelCandidates(
+		ctx.modelRegistry.getAvailable(),
+		ctx.model,
+		(candidate) => ctx.modelRegistry.isUsingOAuth(candidate),
+	)[0];
+	if (!model) throw new Error("No OAuth-authenticated model available for session naming");
 
 	const response = await ctx.modelRegistry.complete(model, {
 		systemPrompt: "Create stable, concise coding-session titles. Output only the title.",

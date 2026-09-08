@@ -18,7 +18,7 @@ pi update --extensions
 
 ### Automatic session titles
 
-Names a new session once its first request settles. It prefers an available cheap model and falls back to the active model. Automatic naming never overwrites an existing name.
+Names a new session once its first request settles. It prefers a cheap subscription-authenticated model and falls back to the active OAuth model. It never uses API-key billing or overwrites an existing name.
 
 Use `/rename-session` to regenerate the title from the current conversation.
 
