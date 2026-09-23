@@ -18,7 +18,7 @@ pi update --extensions
 
 ### Automatic session titles
 
-Names a new session once its first request settles. It prefers a cheap subscription-authenticated model and falls back to the active OAuth model. It never uses API-key billing or overwrites an existing name.
+Names a new session once its first request settles. It tries OAuth-authenticated GPT-6 Luna, GPT-5.6 Luna, then Claude Haiku 4.5, warning if it uses a fallback. It never uses API-key billing or overwrites an existing name.
 
 Use `/rename-session` to regenerate the title from the current conversation.
 

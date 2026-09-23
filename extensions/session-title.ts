@@ -1,6 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const SUBSCRIPTION_MODEL_KEYS = ["openai-codex/gpt-5.3-codex-spark"];
+const SUBSCRIPTION_MODEL_KEYS = [
+	"openai-codex/gpt-6-luna",
+	"openai-codex/gpt-5.6-luna",
+	"anthropic/claude-haiku-4-5",
+];
 const MAX_CONTEXT_CHARS = 24_000;
 
 type NamedModel = { provider: string; id: string };
@@ -11,16 +15,11 @@ type MessageEntry = {
 
 export function titleModelCandidates<T extends NamedModel>(
 	available: readonly T[],
-	active: T | undefined,
 	isUsingOAuth: (model: T) => boolean,
 ): T[] {
-	const models = SUBSCRIPTION_MODEL_KEYS.flatMap((key) =>
+	return SUBSCRIPTION_MODEL_KEYS.flatMap((key) =>
 		available.find((candidate) => `${candidate.provider}/${candidate.id}` === key) ?? []
 	).filter(isUsingOAuth);
-	if (active && isUsingOAuth(active) && !models.includes(active)) {
-		models.push(active);
-	}
-	return models;
 }
 
 function text(content: unknown): string {
@@ -54,35 +53,45 @@ function cleanTitle(value: string): string {
 		.trim();
 }
 
-async function generateTitle(ctx: ExtensionContext, transcript: string): Promise<string> {
-	const model = titleModelCandidates(
+async function generateTitle(ctx: ExtensionContext, transcript: string): Promise<{ title: string; model: string }> {
+	const models = titleModelCandidates(
 		ctx.modelRegistry.getAvailable(),
-		ctx.model,
 		(candidate) => ctx.modelRegistry.isUsingOAuth(candidate),
-	)[0];
-	if (!model) throw new Error("No OAuth-authenticated model available for session naming");
+	);
+	if (!models.length) throw new Error("No OAuth-authenticated small model available for session naming");
 
-	const response = await ctx.modelRegistry.complete(model, {
-		systemPrompt: "Create stable, concise coding-session titles. Output only the title.",
-		messages: [{
-			role: "user",
-			content: [{
-				type: "text",
-				text: `Name this coding session in 3-7 words. Describe the overall task, not recent progress, status, or next steps.\n\n<conversation>\n${transcript}\n</conversation>`,
-			}],
-			timestamp: Date.now(),
-		}],
-	}, {
-		maxTokens: 40,
-		cacheRetention: "none",
-		signal: AbortSignal.timeout(15_000),
-	});
+	const failures: string[] = [];
+	for (const model of models) {
+		const key = `${model.provider}/${model.id}`;
+		try {
+			const response = await ctx.modelRegistry.complete(model, {
+				systemPrompt: "Create stable, concise coding-session titles. Output only the title.",
+				messages: [{
+					role: "user",
+					content: [{
+						type: "text",
+						text: `Name this coding session in 3-7 words. Describe the overall task, not recent progress, status, or next steps.\n\n<conversation>\n${transcript}\n</conversation>`,
+					}],
+					timestamp: Date.now(),
+				}],
+			}, {
+				maxTokens: 40,
+				cacheRetention: "none",
+				signal: AbortSignal.timeout(15_000),
+			});
 
-	if (response.stopReason === "error") throw new Error(response.errorMessage ?? "Title generation failed");
-	return cleanTitle(response.content
-		.filter((block): block is { type: "text"; text: string } => block.type === "text")
-		.map((block) => block.text)
-		.join(" "));
+			if (response.stopReason === "error") throw new Error(response.errorMessage ?? "Title generation failed");
+			const title = cleanTitle(response.content
+				.filter((block): block is { type: "text"; text: string } => block.type === "text")
+				.map((block) => block.text)
+				.join(" "));
+			if (!title) throw new Error("Title model returned an empty response");
+			return { title, model: key };
+		} catch (error) {
+			failures.push(`${key}: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+	throw new Error(`All title models failed: ${failures.join("; ")}`);
 }
 
 export default function sessionTitleExtension(pi: ExtensionAPI) {
@@ -90,9 +99,11 @@ export default function sessionTitleExtension(pi: ExtensionAPI) {
 
 	async function nameSession(ctx: ExtensionContext, transcript: string) {
 		try {
-			const title = await generateTitle(ctx, transcript);
-			if (!title) throw new Error("Title model returned an empty response");
+			const { title, model } = await generateTitle(ctx, transcript);
 			pi.setSessionName(title);
+			if (model !== SUBSCRIPTION_MODEL_KEYS[0]) {
+				ctx.ui.notify(`Preferred title model ${SUBSCRIPTION_MODEL_KEYS[0]} unavailable; used ${model} instead`, "warning");
+			}
 		} catch (error: unknown) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.notify(`Could not name session: ${message}`, "warning");
