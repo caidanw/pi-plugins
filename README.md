@@ -26,6 +26,23 @@ Use `/rename-session` to regenerate the title from the current conversation.
 
 Moves the active session to immediately before the latest user turn and restores that prompt for editing. Session history remains available in `/tree`. Files changed during the turn are not reverted.
 
+### `/btw`
+
+Run a one-off question or task in the background, using a snapshot of the current conversation:
+
+```text
+/btw explain why we chose this approach
+/btw update the project tracker with our decision
+/btw update the environment file to enable debug logging
+/btw cancel
+```
+
+One side task runs at a time. A small preview shows its current activity without taking over the editor and disappears when the task ends. Its answer and action summary enter the main conversation at the next natural model turn, without waking or interrupting the main agent.
+
+The side agent loads the configured Pi plugins and MCP integrations, including file-based plugins identified from the main session's tools and commands. Extensions registering `/btw` are excluded to prevent recursive side jobs. Other plugins' normal hooks run, and their tools retain their existing exposure settings. Shell commands and external tools not marked read-only require confirmation, including nested calls from codemode. Every approval prompt offers **Allow once**, **Allow this tool for this run**, **Allow all tools for this run**, or **Deny**. Both bulk approvals expire with the current `/btw` task; nothing carries over to the next run. Approving all tools includes file changes, Git commands, Git metadata edits, and external actions. Parallel calls share one approval dialog. File edits reject detected main-agent conflicts and stale contents. Cancellation does not undo completed actions.
+
+This is a trusted side agent, not a sandbox: approved shell commands and MCP tools can modify files or Git state. Loaded permission plugins still apply alongside `/btw`'s confirmation gate. Programmatically injected, inline-only extensions without a loadable file cannot be inherited. Known secrets are redacted from results; do not ask it to display credentials.
+
 ### Plan execution
 
 Turn a Markdown implementation plan into an approved task DAG, then run each task with a fresh worker:
