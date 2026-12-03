@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { loadPiAi } from "./sdk.mjs";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerBtw } from "../extensions/btw.ts";
@@ -165,7 +166,7 @@ test("file edits reject stale content, conflicts, unapproved Git edits, and canc
 // A Pi host is an optional peer; use PI_BTW_TEST_SDK=/path/to/pi/dist/index.js to run the actual SDK integration check.
 test("actual SDK worker forks context, uses parent streaming, and edits through the native queue", { skip: !process.env.PI_BTW_TEST_SDK }, async () => {
 	const sdk = await import(process.env.PI_BTW_TEST_SDK);
-	const ai = await import(new URL("../node_modules/@earendil-works/pi-ai/dist/index.js", process.env.PI_BTW_TEST_SDK.startsWith("file:") ? process.env.PI_BTW_TEST_SDK : `file://${process.env.PI_BTW_TEST_SDK}`));
+	const ai = await loadPiAi();
 	const cwd = await mkdtemp(join(tmpdir(), "btw-sdk-"));
 	try {
 		const runtime = await sdk.ModelRuntime.create({ authPath: join(cwd, "auth.json"), modelsPath: null, refreshOnCreate: false });

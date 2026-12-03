@@ -3,12 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { loadPiAi } from "./sdk.mjs";
 import { Redactor } from "../extensions/btw/core.ts";
 import { runWorker } from "../extensions/btw/worker.ts";
 
 test("side agents load package and CLI plugins, including lazy web tools, but not /btw hooks", { skip: !process.env.PI_BTW_TEST_SDK }, async () => {
 	const sdk = await import(process.env.PI_BTW_TEST_SDK);
-	const ai = await import(new URL("../node_modules/@earendil-works/pi-ai/dist/index.js", `file://${process.env.PI_BTW_TEST_SDK}`));
+	const ai = await loadPiAi();
 	const cwd = await mkdtemp(join(tmpdir(), "btw-plugins-"));
 	try {
 		const pkg = join(cwd, "package");
