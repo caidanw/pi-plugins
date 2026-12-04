@@ -4,7 +4,9 @@ import type { SessionManager } from "@earendil-works/pi-coding-agent";
 import { messageText } from "../btw/core.ts";
 
 /** Custom entry and message types this extension writes. */
-export const START = "agent-start", END = "agent-end", RESULT = "agent-result", ASK = "agent-ask";
+export const START = "agent-start", END = "agent-end", RESULT = "agent-result", ASK = "agent-ask", NOTE = "agent-note";
+/** Marks a queued child that was stopped before it started, so it has no transcript to say so. */
+export const STOPPED = "agent-stopped";
 
 export type EndState = "done" | "failed" | "timeout" | "stopped" | "interrupted";
 export type TaskSpec = {
@@ -44,7 +46,7 @@ export function createChild(sdk: { SessionManager: typeof SessionManager }, dir:
 	return manager;
 }
 
-async function readEntries(path: string): Promise<Entry[]> {
+export async function readEntries(path: string): Promise<Entry[]> {
 	const entries: Entry[] = [];
 	for (const line of (await readFile(path, "utf8")).split("\n")) {
 		if (!line.trim()) continue;
@@ -102,13 +104,14 @@ export async function readFolder(dir: string): Promise<ChildRecord[]> {
 	return records.filter((record) => record !== undefined);
 }
 
-/** Children a session spawned, from its `agent_spawn` tool results. Finds children that were still queued. */
+/** Children a session spawned, from its `agent_spawn` tool results, minus queued ones it stopped. Finds children that were still queued. */
 export function spawned(entries: readonly Entry[]): { id: string; groupId?: string; spec: TaskSpec }[] {
+	const stopped = new Set(entries.flatMap((entry) => entry.type === "custom" && entry.customType === STOPPED ? [entry.data?.id] : []));
 	return entries.flatMap((entry) => {
 		const message = entry.type === "message" ? entry.message : undefined;
 		if (message?.role !== "toolResult" || message.toolName !== "agent_spawn") return [];
 		const details = message.details as SpawnDetails | undefined;
-		return (details?.agents ?? []).map(({ id, spec }) => ({ id, groupId: details?.groupId, spec }));
+		return (details?.agents ?? []).filter(({ id }) => !stopped.has(id)).map(({ id, spec }) => ({ id, groupId: details?.groupId, spec }));
 	});
 }
 

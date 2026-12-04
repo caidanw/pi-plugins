@@ -5,11 +5,13 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { Type } from "typebox";
 import { snapshot } from "../btw/core.ts";
 import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./child.ts";
-import { agentsDir, ASK, type EndState, findChildFile, findInForkHistory, readChild, readMessages, RESULT, type ResultDetails, type SpawnDetails, type TaskSpec } from "./store.ts";
+import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./store.ts";
 import { firstLine, formatDuration, formatTokens, oneLine, toolLine } from "./ui.ts";
 
 export const MAX_RUNNING = 20;
 export const GRACE_MS = 2 * 60_000;
+const INTERRUPTED = "You were interrupted when Pi stopped. Continue your task.";
+const REPORTED = "Your agents have reported. Continue.";
 const TIMES_UP = "Time's up: stop working now and reply with your final summary: what you did, what is unfinished, and where things are.";
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type Thinking = typeof THINKING[number];
@@ -42,6 +44,10 @@ export type Agent = {
 	/** Text the agent runs when it next starts: its task, or a resume message. */
 	next?: string;
 	question?: { text: string; answer(text: string): void };
+	/** A question the agent was waiting on when Pi stopped, from its transcript. */
+	openAsk?: string;
+	/** Its turn had ended when Pi stopped, from its transcript. */
+	idle?: boolean;
 	activity: string;
 	text: string;
 	error?: string;
@@ -83,6 +89,8 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	const groups = new Map<string, { ids: string[]; reported: boolean }>();
 	const listeners = new Set<() => void>();
 	let env: ChildEnv | undefined;
+	/** Set while the session closes, so freed slots don't start queued agents. */
+	let closing = false;
 	const main: Node = {
 		children: [], runs: 0, maxRuns: Infinity,
 		deliver: (message, wake) => pi.sendMessage({ ...message, display: true }, wake ? { deliverAs: "steer", triggerTurn: true } : { deliverAs: "nextTurn" }),
@@ -129,7 +137,12 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	function newNode(agent: Agent, maxRuns: number): Node {
 		return {
 			agent, children: [], runs: 0, maxRuns,
-			deliver: (message, wake) => { if (agent.handle) agent.handle.deliver(message, wake); else agent.pending.push(message); },
+			deliver: (message, wake) => {
+				if (agent.handle) return agent.handle.deliver(message, wake);
+				agent.pending.push(message);
+				// After a restart a waiting agent has no session until a report wakes it.
+				if (wake && agent.state === "waiting") resume(agent, REPORTED);
+			},
 		};
 	}
 
@@ -144,7 +157,17 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 
 	// --- starting and finishing ---------------------------------------------------------------
 
+	function resume(agent: Agent, text: string | undefined) {
+		agent.next = text;
+		agent.error = undefined;
+		agent.ended = undefined;
+		agent.clock = { limit: agent.clock.limit, used: 0 };
+		setState(agent, "queued");
+		schedule();
+	}
+
 	function schedule() {
+		if (closing) return;
 		let running = [...agents.values()].filter((agent) => agent.state === "running").length;
 		for (const agent of agents.values()) {
 			if (running >= MAX_RUNNING) break;
@@ -179,10 +202,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			ask: (question) => new Promise((answer) => {
 				agent.question = { text: question, answer };
 				setState(agent, "asking");
-				agent.parent.deliver({
-					customType: ASK, details: { id: agent.id, question },
-					content: `Agent ${agent.id} asks:\n${question}\n\nAnswer with agent_send({ id: "${agent.id}", message }).`,
-				}, true);
+				agent.parent.deliver({ customType: ASK, details: { id: agent.id, question }, content: askText(agent.id, question) }, true);
 			}),
 			onStart: () => { if (agent.state === "waiting") setState(agent, "running"); },
 			onSettled: () => void settle(agent),
@@ -238,7 +258,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		} else if (agent.state !== "stopped") deliverResults(agent.parent, [agent]);
 	}
 
-	function deliverResults(node: Node, members: Agent[]) {
+	function deliverResults(node: Node, members: Agent[], wake = true) {
 		const counts = new Map<string, number>();
 		for (const member of members) counts.set(member.state, (counts.get(member.state) ?? 0) + 1);
 		const heading = members.length === 1 ? "" : `${members.length} agents finished (${[...counts].map(([state, count]) => `${count} ${state}`).join(", ")})\n\n`;
@@ -248,7 +268,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 				summary: firstLine(member.error ?? member.text), elapsed: (member.ended ?? now()) - member.created, tokens: member.tokens,
 			})),
 		};
-		node.deliver({ customType: RESULT, details, content: heading + members.map(resultText).join("\n\n") }, true);
+		node.deliver({ customType: RESULT, details, content: heading + members.map(resultText).join("\n\n") }, wake);
 	}
 
 	function resultText(agent: Agent): string {
@@ -266,9 +286,16 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			if (!isActive(agent)) return false;
 			// Aborting fires the open ask's signal, which leaves the question open in the transcript.
 			if (agent.handle) await agent.handle.abort();
+			else if (state === "stopped" && !agent.path) markStopped(agent);
 			await finish(agent, state, reason);
 		} finally { agent.stopping = false; }
 		return true;
+	}
+
+	/** A queued agent stopped before it started has no transcript, so its parent's session records the stop. */
+	function markStopped(agent: Agent) {
+		if (agent.parent === main) pi.appendEntry(STOPPED, { id: agent.id });
+		else agent.parent.agent?.handle?.session.sessionManager.appendCustomEntry(STOPPED, { id: agent.id });
 	}
 
 	// --- spawning ----------------------------------------------------------------------------
@@ -342,26 +369,38 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 
 	// --- sending and stopping ----------------------------------------------------------------
 
+	/** Recreates an agent from its transcript, or from its parent's spawn record if it never started. */
+	function restore(record: ChildRecord | { id: string; groupId?: string; spec: TaskSpec }, parent: Node, ctx: ExtensionContext): Agent {
+		const spec = record.spec as Agent["spec"];
+		const slash = spec.model?.indexOf("/") ?? -1;
+		const model = (slash > 0 && ctx.modelRegistry.find(spec.model.slice(0, slash), spec.model.slice(slash + 1))) || ctx.model!;
+		const agent: Agent = {
+			id: record.id, spec, parent, groupId: record.groupId, state: "interrupted", model, pending: [],
+			clock: { limit: (spec.timeout ?? 0) * 60_000, used: 0 }, activity: "", text: "", tokens: 0, cost: 0, created: now(), ended: now(),
+		};
+		if ("path" in record) {
+			Object.assign(agent, { state: record.state, path: record.path, text: record.text, tokens: record.tokens, cost: record.cost, endId: record.endId });
+			agent.openAsk = record.state === "interrupted" ? record.openAsk?.question : undefined;
+			agent.idle = record.turnEnded;
+		}
+		agent.activity = agent.state;
+		if (spec.spawn) agent.node = newNode(agent, spec.maxRuns ?? 30);
+		agents.set(agent.id, agent);
+		parent.children.push(agent);
+		parent.runs++;
+		return agent;
+	}
+
 	/** Finds a child of `node` in the folders of sessions this one was forked from, and copies it here. */
 	async function adopt(node: Node, id: string): Promise<Agent | undefined> {
 		const ctx = env!.ctx;
-		const agentDir = await deps.agentDir();
-		const path = await findInForkHistory(agentDir, ctx.sessionManager.getHeader()?.parentSession, id);
+		const path = await findInForkHistory(await deps.agentDir(), ctx.sessionManager.getHeader()?.parentSession, id);
 		const record = path && await readChild(path);
 		if (!record || record.parentId !== node.agent?.id) return undefined;
-		const spec = record.spec as Agent["spec"];
-		const slash = spec.model.indexOf("/");
-		const model = ctx.modelRegistry.find(spec.model.slice(0, slash), spec.model.slice(slash + 1)) ?? ctx.model;
-		if (!model) return undefined;
-		const copy = await deps.copy(path, await dir(), spec.cwd, id);
-		const state = record.state;
-		const agent: Agent = {
-			id, spec, parent: node, state, model, path: copy, activity: state, text: record.text, pending: [], clock: { limit: (spec.timeout ?? 0) * 60_000, used: 0 },
-			tokens: record.tokens, cost: record.cost, created: now(), ended: now(), endId: record.endId,
-		};
-		if (spec.spawn) agent.node = newNode(agent, spec.maxRuns ?? 30);
-		agents.set(id, agent);
-		node.children.push(agent);
+		const copy = await deps.copy(path, await dir(), record.spec.cwd ?? ctx.cwd, id);
+		const agent = restore({ ...record, path: copy }, node, ctx);
+		agent.openAsk = undefined;
+		node.runs--;
 		return agent;
 	}
 
@@ -376,7 +415,8 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			case "asking": {
 				const question = agent.question!;
 				agent.question = undefined;
-				setState(agent, "running");
+				// A live agent continues its tool call; one restored after a restart resumes with the answer.
+				if (agent.handle) setState(agent, "running");
 				question.answer(message);
 				return `Answered ${id}.`;
 			}
@@ -390,12 +430,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			default: {
 				if (node.runs >= node.maxRuns) throw new Error(`Run limit of ${node.maxRuns} reached; finish your work and report.`);
 				node.runs++;
-				agent.next = message;
-				agent.error = undefined;
-				agent.ended = undefined;
-				agent.clock = { limit: agent.clock.limit, used: 0 };
-				setState(agent, "queued");
-				schedule();
+				resume(agent, message);
 				return agent.state === "queued" ? `Queued ${id} to resume; ${MAX_RUNNING} agents are already running.` : `Resumed ${id}.`;
 			}
 		}
@@ -498,6 +533,78 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		];
 	}
 
+	// --- quitting and reopening ----------------------------------------------------------------
+
+	async function shutdown() {
+		closing = true;
+		try {
+			for (const agent of main.children) await stopAgent(agent, "interrupted", "session closed");
+		} finally {
+			agents.clear();
+			groups.clear();
+			main.children = [];
+			main.runs = 0;
+			closing = false;
+			changed();
+		}
+	}
+
+	async function reconcile(ctx: ExtensionContext) {
+		const records = await readFolder(await dir());
+		const mainEntries = ctx.sessionManager.getEntries() as Parameters<typeof spawned>[0];
+		for (const record of records) {
+			const parent = record.parentId ? agents.get(record.parentId)?.node : main;
+			if (parent) restore(record, parent, ctx);
+		}
+		// Children that were still queued have no transcript; their parent's spawn record has the task.
+		const spawners: [Node, Parameters<typeof spawned>[0]][] = [[main, mainEntries]];
+		for (const agent of agents.values()) if (agent.node && agent.path) spawners.push([agent.node, await readEntries(agent.path).catch(() => [])]);
+		for (const [node, entries] of spawners) {
+			for (const record of spawned(entries)) if (!agents.has(record.id)) restore(record, node, ctx);
+			const delivered = deliveredEnds(entries);
+			const undelivered = node.children.filter((agent) => ["done", "failed", "timeout"].includes(agent.state) && agent.endId && !delivered.has(agent.endId));
+			for (const agent of undelivered) deliverResults(node, [agent], false);
+		}
+		const interrupted = [...agents.values()].filter((agent) => agent.state === "interrupted");
+		changed();
+		if (interrupted.length) void askToResume(ctx, interrupted);
+	}
+
+	async function askToResume(ctx: ExtensionContext, interrupted: Agent[]) {
+		const asking = interrupted.filter((agent) => agent.openAsk).length;
+		const queued = interrupted.filter((agent) => !agent.path).length;
+		const parts = [[interrupted.length - asking - queued, "running"], [asking, "waiting on a question"], [queued, "queued"]].filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
+		const title = `${interrupted.length} agent${interrupted.length === 1 ? " was" : "s were"} interrupted: ${parts.join(", ")}.`;
+		const choice = ctx.hasUI ? await ctx.ui.select(title, ["Resume all", "Leave stopped"]) : undefined;
+		if (choice !== "Resume all") {
+			const ids = main.children.filter((agent) => agent.state === "interrupted").map((agent) => agent.id);
+			if (ids.length) main.deliver({ customType: NOTE, content: `Agents ${ids.join(", ")} were interrupted when Pi stopped and were left stopped. Resume one with agent_send.` }, false);
+			return;
+		}
+		for (const agent of interrupted) {
+			if (agent.state !== "interrupted") continue;
+			if (agent.openAsk) {
+				const text = agent.openAsk;
+				agent.openAsk = undefined;
+				agent.question = { text, answer: (answer) => resume(agent, `Your parent answered your question: ${answer}`) };
+				setState(agent, "asking");
+				agent.parent.deliver({ customType: ASK, details: { id: agent.id, question: text }, content: askText(agent.id, text) }, true);
+			} else if (agent.idle && agent.node?.children.some((child) => child.state === "interrupted")) {
+				// It had ended its turn and was waiting on its agents; their reports wake it.
+				setState(agent, "waiting");
+			} else {
+				if (!agent.path && agent.spec.context === "fork" && agent.parent === main) agent.fork = forkContext(main, ctx);
+				resume(agent, agent.path ? INTERRUPTED : undefined);
+			}
+		}
+	}
+
+	pi.on("session_shutdown", async () => { await shutdown(); });
+	pi.on("session_start", async (_event, ctx) => {
+		env = { pi, ctx };
+		await reconcile(ctx);
+	});
+
 	for (const tool of agentTools(main)) pi.registerTool(tool);
 
 	return { agents, main, listeners, stopAgent, setEnv: (ctx: ExtensionContext) => { env = { pi, ctx }; } };
@@ -510,6 +617,10 @@ function describeMessage(message: any): string {
 		return message.content.map((block: any) => block.type === "toolCall" ? `tool: ${toolLine(block.name, block.arguments)}` : block.type === "text" ? `assistant: ${firstLine(block.text)}` : "").filter(Boolean).join("\n");
 	}
 	return `${message.role}: ${firstLine(typeof message.content === "string" ? message.content : "")}`;
+}
+
+function askText(id: string, question: string): string {
+	return `Agent ${id} asks:\n${question}\n\nAnswer with agent_send({ id: "${id}", message }).`;
 }
 
 function errorText(error: unknown): string {
