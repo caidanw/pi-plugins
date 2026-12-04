@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { snapshot } from "../btw/core.ts";
 import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./child.ts";
 import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./store.ts";
-import { firstLine, formatDuration, formatTokens, oneLine, toolLine } from "./ui.ts";
+import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./ui.ts";
 
 export const MAX_RUNNING = 20;
 export const GRACE_MS = 2 * 60_000;
@@ -498,12 +498,14 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		});
 		return [
 			{
+				...renderers("agent_spawn"),
 				name: "agent_spawn", label: "Spawn agents",
 				description: "Start background agents and return at once. Each agent's final message arrives later as a message that wakes you. Several tasks in one call form a group that reports once, when all have finished. Agents can't see each other or your conversation unless context is fork, so write each task as a complete brief. Never give two agents the same files to write; use files to enforce ownership. Don't wait or poll: end your turn and you will be woken.",
 				parameters: Type.Object({ tasks: Type.Array(task, { minItems: 1 }) }),
 				execute: async (_id, params: { tasks: TaskSpec[] }, _signal, _update, ctx) => spawn(node, params.tasks, useCtx(ctx)),
 			},
 			{
+				...renderers("agent_send"),
 				name: "agent_send", label: "Message agent",
 				description: "Send a message to one of your agents. A running agent sees it after its current step; an agent waiting on ask gets it as the answer; a finished, stopped, or interrupted agent resumes with it.",
 				parameters: Type.Object({ id: Type.String(), message: Type.String() }),
@@ -513,6 +515,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 				},
 			},
 			{
+				...renderers("agent_stop"),
 				name: "agent_stop", label: "Stop agents",
 				description: "Stop agents, and any agents they started. Stopped agents send no result and can be resumed later with agent_send. Omit ids to stop all of your agents.",
 				parameters: Type.Object({ ids: Type.Optional(Type.Array(Type.String())) }),
@@ -522,6 +525,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 				},
 			},
 			{
+				...renderers("agent_status"),
 				name: "agent_status", label: "Agent status",
 				description: "List your agents, or with an id, show one agent's activity, recent messages, result, and transcript path. Results arrive on their own; don't use this to poll.",
 				parameters: Type.Object({ id: Type.Optional(Type.String()) }),
@@ -607,7 +611,20 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 
 	for (const tool of agentTools(main)) pi.registerTool(tool);
 
-	return { agents, main, listeners, stopAgent, setEnv: (ctx: ExtensionContext) => { env = { pi, ctx }; } };
+	return {
+		agents, main, listeners,
+		context: () => env?.ctx,
+		/** A stop from /agents: the parent is told, and woken if it was waiting on this agent. */
+		async stopFromUser(agent: Agent) {
+			if (!(await stopAgent(agent, "stopped", "stopped by the user"))) return;
+			const parent = agent.parent.agent;
+			const wake = parent?.state === "waiting" && !parent.node!.children.some(isActive);
+			agent.parent.deliver({ customType: NOTE, content: `Agent ${agent.id} was stopped by the user.` }, wake);
+		},
+		resumeFromUser(agent: Agent) {
+			if (!isActive(agent)) resume(agent, agent.path ? "Continue your task." : undefined);
+		},
+	};
 }
 
 function describeMessage(message: any): string {
@@ -627,4 +644,6 @@ function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-export default function agentsExtension(pi: ExtensionAPI) { registerAgents(pi); }
+export default function agentsExtension(pi: ExtensionAPI) {
+	registerAgentsUi(pi, registerAgents(pi));
+}
