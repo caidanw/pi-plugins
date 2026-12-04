@@ -33,6 +33,7 @@ export function harness({ entries = [], header = {}, deps: extra = {}, hasUI = f
 	const deps = {
 		agentDir: async () => "/tmp/agents-test",
 		copy: async () => { throw new Error("no copy"); },
+		timeoutMinutes: async () => 30,
 		startChild: async (options) => {
 			const child = { options, runs: [], steers: [], delivered: [], ends: [], stopReason: "stop", text: "" };
 			child.handle = {

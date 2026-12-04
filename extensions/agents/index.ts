@@ -9,6 +9,8 @@ import { agentsDir, ASK, type EndState, findChildFile, findInForkHistory, readCh
 import { firstLine, formatDuration, formatTokens, oneLine, toolLine } from "./ui.ts";
 
 export const MAX_RUNNING = 20;
+export const GRACE_MS = 2 * 60_000;
+const TIMES_UP = "Time's up: stop working now and reply with your final summary: what you did, what is unfinished, and where things are.";
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type Thinking = typeof THINKING[number];
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -19,11 +21,17 @@ export const isActive = (agent: Agent) => ACTIVE.has(agent.state);
 type Message = { customType: string; content: string; details?: unknown };
 /** Something that spawns agents: the main session, or an agent allowed to spawn. */
 export type Node = { agent?: Agent; children: Agent[]; runs: number; maxRuns: number; deliver(message: Message, wake: boolean): void };
+type Clock = { limit: number; used: number; since?: number; timer?: ReturnType<typeof setTimeout>; grace?: ReturnType<typeof setTimeout>; expired?: boolean };
 export type Agent = {
 	id: string;
 	/** Fully resolved: model, thinking, and cwd are explicit so a resume uses the same settings. */
-	spec: TaskSpec & { model: string; thinking: Thinking; cwd: string };
+	spec: TaskSpec & { model: string; thinking: Thinking; cwd: string; timeout: number };
 	parent: Node;
+	/** Present when the agent may spawn its own agents. */
+	node?: Node;
+	/** Messages for an agent that may spawn, held while it has no live session. */
+	pending: Message[];
+	clock: Clock;
 	groupId?: string;
 	state: State;
 	model: Model;
@@ -50,6 +58,8 @@ export type AgentsDeps = {
 	agentDir(): Promise<string>;
 	/** Copies a transcript from a forked parent's folder into `dir`, returning the new path. */
 	copy(path: string, dir: string, cwd: string, id: string): Promise<string>;
+	/** Default working-time limit in minutes, from the `agents.timeoutMinutes` setting. */
+	timeoutMinutes(cwd: string): Promise<number>;
 };
 
 const sdk = () => import("@earendil-works/pi-coding-agent");
@@ -57,6 +67,12 @@ const defaultDeps: AgentsDeps = {
 	startChild: (options) => runChild(options),
 	agentDir: async () => (await sdk()).getAgentDir(),
 	copy: async (path, dir, cwd, id) => (await sdk()).SessionManager.forkFrom(path, cwd, dir, { id }).getSessionFile()!,
+	timeoutMinutes: async (cwd) => {
+		const host = await sdk();
+		const settings = host.SettingsManager.create(cwd, host.getAgentDir()).getSettings() as { agents?: { timeoutMinutes?: unknown } };
+		const minutes = settings.agents?.timeoutMinutes;
+		return typeof minutes === "number" && minutes >= 0 ? minutes : 30;
+	},
 };
 
 const stringEnum = <T extends readonly string[]>(values: T, description: string) =>
@@ -83,9 +99,38 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		}
 	}
 
+	/** Working time counts only while an agent is running. */
 	function setState(agent: Agent, state: State) {
+		const clock = agent.clock;
+		if (clock.timer) {
+			clearTimeout(clock.timer);
+			clock.used += now() - clock.since!;
+			clock.timer = undefined;
+		}
 		agent.state = state;
+		if (state === "running" && clock.limit && !clock.expired) {
+			clock.since = now();
+			clock.timer = setTimeout(() => expire(agent), Math.max(0, clock.limit - clock.used));
+			clock.timer.unref?.();
+		}
 		changed();
+	}
+
+	function expire(agent: Agent) {
+		const clock = agent.clock;
+		clock.timer = undefined;
+		clock.used = clock.limit;
+		clock.expired = true;
+		void agent.handle?.steer(TIMES_UP).catch(() => {});
+		clock.grace = setTimeout(() => void stopAgent(agent, "timeout", "time limit"), GRACE_MS);
+		clock.grace.unref?.();
+	}
+
+	function newNode(agent: Agent, maxRuns: number): Node {
+		return {
+			agent, children: [], runs: 0, maxRuns,
+			deliver: (message, wake) => { if (agent.handle) agent.handle.deliver(message, wake); else agent.pending.push(message); },
+		};
 	}
 
 	function lookup(node: Node, id: string): Agent | undefined {
@@ -118,9 +163,10 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 				env: env!, dir: await dir(), path: agent.path,
 				start: { id: agent.id, parentId: agent.parent.agent?.id, groupId: agent.groupId, spec: agent.spec },
 				model: agent.model, thinking: agent.spec.thinking, cwd: agent.spec.cwd,
-				fork: agent.path ? undefined : agent.fork, hooks: hooks(agent),
+				fork: agent.path ? undefined : agent.fork, agentTools: agent.node && agentTools(agent.node), hooks: hooks(agent),
 			});
 			agent.fork = undefined;
+			for (const message of agent.pending.splice(0)) agent.handle.deliver(message, false);
 			agent.handle.run(text).catch((error) => { if (!agent.stopping) void finish(agent, "failed", errorText(error)); });
 			agent.path = agent.handle.session.sessionManager.getSessionFile() ?? agent.path;
 		} catch (error) {
@@ -152,12 +198,17 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 
 	async function settle(agent: Agent) {
 		if (agent.stopping || !agent.handle || (agent.state !== "running" && agent.state !== "waiting")) return;
+		if (agent.clock.expired) return void stopAgent(agent, "timeout", "time limit");
 		const last = agent.handle.last();
 		if (last.stopReason === "error" || last.stopReason === "aborted") return finish(agent, "failed", last.error ?? "The model request failed");
+		// An agent with active agents of its own isn't done; their reports wake it.
+		if (agent.node?.children.some(isActive)) return setState(agent, "waiting");
 		return finish(agent, "done", "finished");
 	}
 
 	async function finish(agent: Agent, state: EndState, reason: string) {
+		clearTimeout(agent.clock.grace);
+		agent.clock.grace = undefined;
 		const handle = agent.handle;
 		agent.handle = undefined;
 		if (handle) {
@@ -206,10 +257,11 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		return [head, agent.path && `Transcript: ${agent.path}`, agent.error && `Error: ${agent.error}`, body].filter(Boolean).join("\n");
 	}
 
-	async function stopAgent(agent: Agent, state: "stopped" | "interrupted", reason: string): Promise<boolean> {
-		if (!isActive(agent)) return false;
+	async function stopAgent(agent: Agent, state: "stopped" | "interrupted" | "timeout", reason: string): Promise<boolean> {
+		if (!isActive(agent) || agent.stopping) return false;
 		agent.stopping = true;
 		try {
+			for (const child of agent.node?.children ?? []) await stopAgent(child, state === "timeout" ? "stopped" : state, reason);
 			await agent.starting;
 			if (!isActive(agent)) return false;
 			// Aborting fires the open ask's signal, which leaves the question open in the transcript.
@@ -259,6 +311,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	async function spawn(node: Node, tasks: TaskSpec[], ctx: ExtensionContext) {
 		const { errors, models } = await validate(node, tasks, ctx);
 		if (errors.length) throw new Error(errors.join("\n"));
+		const timeout = await deps.timeoutMinutes(node.agent?.spec.cwd ?? ctx.cwd);
 		const groupId = tasks.length > 1 ? newId() : undefined;
 		const thinking = (node.agent?.spec.thinking ?? ctx.thinkingLevel ?? "off") as Thinking;
 		const created: Agent[] = [];
@@ -266,13 +319,14 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			const model = models[index];
 			const spec = {
 				...task, model: `${model.provider}/${model.id}`, thinking: (task.thinking ?? thinking) as Thinking,
-				cwd: resolve(node.agent?.spec.cwd ?? ctx.cwd, task.cwd ?? "."),
+				cwd: resolve(node.agent?.spec.cwd ?? ctx.cwd, task.cwd ?? "."), timeout: task.timeout ?? timeout,
 			};
 			const agent: Agent = {
-				id: newId(), spec, parent: node, groupId, state: "queued", model,
+				id: newId(), spec, parent: node, groupId, state: "queued", model, pending: [], clock: { limit: spec.timeout * 60_000, used: 0 },
 				fork: task.context === "fork" ? forkContext(node, ctx) : undefined,
 				activity: "queued", text: "", tokens: 0, cost: 0, created: now(),
 			};
+			if (task.spawn) agent.node = newNode(agent, task.maxRuns ?? 30);
 			agents.set(agent.id, agent);
 			node.children.push(agent);
 			node.runs++;
@@ -302,9 +356,10 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		const copy = await deps.copy(path, await dir(), spec.cwd, id);
 		const state = record.state;
 		const agent: Agent = {
-			id, spec, parent: node, state, model, path: copy, activity: state, text: record.text,
+			id, spec, parent: node, state, model, path: copy, activity: state, text: record.text, pending: [], clock: { limit: (spec.timeout ?? 0) * 60_000, used: 0 },
 			tokens: record.tokens, cost: record.cost, created: now(), ended: now(), endId: record.endId,
 		};
+		if (spec.spawn) agent.node = newNode(agent, spec.maxRuns ?? 30);
 		agents.set(id, agent);
 		node.children.push(agent);
 		return agent;
@@ -338,6 +393,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 				agent.next = message;
 				agent.error = undefined;
 				agent.ended = undefined;
+				agent.clock = { limit: agent.clock.limit, used: 0 };
 				setState(agent, "queued");
 				schedule();
 				return agent.state === "queued" ? `Queued ${id} to resume; ${MAX_RUNNING} agents are already running.` : `Resumed ${id}.`;
@@ -360,8 +416,12 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		return `${parts.join(" · ")} — ${firstLine(agent.spec.task, 60)}${question}`;
 	}
 
+	function statusLines(node: Node, depth = 0): string[] {
+		return node.children.flatMap((agent) => [`${"  ".repeat(depth)}${statusLine(agent)}`, ...(agent.node ? statusLines(agent.node, depth + 1) : [])]);
+	}
+
 	async function status(node: Node, id: string | undefined): Promise<string> {
-		if (!id) return node.children.map(statusLine).join("\n") || "You have no agents.";
+		if (!id) return statusLines(node).join("\n") || "You have no agents.";
 		const agent = lookup(node, id);
 		if (!agent) throw unknown(node, id);
 		const messages = agent.handle ? agent.handle.session.messages : agent.path ? await readMessages(agent.path).catch(() => []) : [];

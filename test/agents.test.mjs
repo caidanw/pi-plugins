@@ -13,7 +13,7 @@ test("an agent runs in the background and its result wakes the parent", async ()
 	assert.deepEqual(child.runs, ["Find the auth code"]);
 	assert.deepEqual(child.options.model, { provider: "test", id: "main" });
 	assert.equal(child.options.thinking, "high");
-	assert.deepEqual(child.options.start.spec, { task: "Find the auth code", model: "test/main", thinking: "high", cwd: process.cwd() });
+	assert.deepEqual(child.options.start.spec, { task: "Find the auth code", model: "test/main", thinking: "high", cwd: process.cwd(), timeout: 30 });
 	assert.equal(h.messages.length, 0);
 	await child.finish("Found it in src/auth.ts");
 	assert.equal(h.messages.length, 1);
