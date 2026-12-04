@@ -1,0 +1,459 @@
+import { randomBytes } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { snapshot } from "../btw/core.ts";
+import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./child.ts";
+import { agentsDir, ASK, type EndState, findChildFile, findInForkHistory, readChild, readMessages, RESULT, type ResultDetails, type SpawnDetails, type TaskSpec } from "./store.ts";
+import { firstLine, formatDuration, formatTokens, oneLine, toolLine } from "./ui.ts";
+
+export const MAX_RUNNING = 20;
+const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+type Thinking = typeof THINKING[number];
+type Model = NonNullable<ExtensionContext["model"]>;
+export type State = "queued" | "running" | "asking" | "waiting" | EndState;
+const ACTIVE = new Set<State>(["queued", "running", "asking", "waiting"]);
+export const isActive = (agent: Agent) => ACTIVE.has(agent.state);
+
+type Message = { customType: string; content: string; details?: unknown };
+/** Something that spawns agents: the main session, or an agent allowed to spawn. */
+export type Node = { agent?: Agent; children: Agent[]; runs: number; maxRuns: number; deliver(message: Message, wake: boolean): void };
+export type Agent = {
+	id: string;
+	/** Fully resolved: model, thinking, and cwd are explicit so a resume uses the same settings. */
+	spec: TaskSpec & { model: string; thinking: Thinking; cwd: string };
+	parent: Node;
+	groupId?: string;
+	state: State;
+	model: Model;
+	path?: string;
+	handle?: ChildHandle;
+	starting?: Promise<void>;
+	fork?: ChildOptions["fork"];
+	/** Text the agent runs when it next starts: its task, or a resume message. */
+	next?: string;
+	question?: { text: string; answer(text: string): void };
+	activity: string;
+	text: string;
+	error?: string;
+	tokens: number;
+	cost: number;
+	created: number;
+	ended?: number;
+	endId?: string;
+	stopping?: boolean;
+};
+
+export type AgentsDeps = {
+	startChild(options: ChildOptions): Promise<ChildHandle>;
+	agentDir(): Promise<string>;
+	/** Copies a transcript from a forked parent's folder into `dir`, returning the new path. */
+	copy(path: string, dir: string, cwd: string, id: string): Promise<string>;
+};
+
+const sdk = () => import("@earendil-works/pi-coding-agent");
+const defaultDeps: AgentsDeps = {
+	startChild: (options) => runChild(options),
+	agentDir: async () => (await sdk()).getAgentDir(),
+	copy: async (path, dir, cwd, id) => (await sdk()).SessionManager.forkFrom(path, cwd, dir, { id }).getSessionFile()!,
+};
+
+const stringEnum = <T extends readonly string[]>(values: T, description: string) =>
+	Type.Unsafe<T[number]>({ type: "string", enum: [...values], description });
+
+export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps) {
+	const agents = new Map<string, Agent>();
+	const groups = new Map<string, { ids: string[]; reported: boolean }>();
+	const listeners = new Set<() => void>();
+	let env: ChildEnv | undefined;
+	const main: Node = {
+		children: [], runs: 0, maxRuns: Infinity,
+		deliver: (message, wake) => pi.sendMessage({ ...message, display: true }, wake ? { deliverAs: "steer", triggerTurn: true } : { deliverAs: "nextTurn" }),
+	};
+
+	const changed = () => { for (const listener of listeners) listener(); };
+	const now = () => Date.now();
+	const dir = async () => agentsDir(await deps.agentDir(), env!.ctx.sessionManager.getSessionId());
+
+	function newId(): string {
+		for (;;) {
+			const id = randomBytes(3).toString("hex");
+			if (!agents.has(id)) return id;
+		}
+	}
+
+	function setState(agent: Agent, state: State) {
+		agent.state = state;
+		changed();
+	}
+
+	function lookup(node: Node, id: string): Agent | undefined {
+		return node.children.find((agent) => agent.id === id);
+	}
+
+	function unknown(node: Node, id: string): Error {
+		const known = node.children.map((agent) => agent.id).join(", ") || "none";
+		return new Error(`Unknown agent "${id}". Your agents: ${known}.`);
+	}
+
+	// --- starting and finishing ---------------------------------------------------------------
+
+	function schedule() {
+		let running = [...agents.values()].filter((agent) => agent.state === "running").length;
+		for (const agent of agents.values()) {
+			if (running >= MAX_RUNNING) break;
+			if (agent.state !== "queued") continue;
+			running++;
+			agent.starting = start(agent);
+		}
+	}
+
+	async function start(agent: Agent) {
+		setState(agent, "running");
+		const text = agent.next ?? agent.spec.task;
+		agent.next = undefined;
+		try {
+			agent.handle = await deps.startChild({
+				env: env!, dir: await dir(), path: agent.path,
+				start: { id: agent.id, parentId: agent.parent.agent?.id, groupId: agent.groupId, spec: agent.spec },
+				model: agent.model, thinking: agent.spec.thinking, cwd: agent.spec.cwd,
+				fork: agent.path ? undefined : agent.fork, hooks: hooks(agent),
+			});
+			agent.fork = undefined;
+			agent.handle.run(text).catch((error) => { if (!agent.stopping) void finish(agent, "failed", errorText(error)); });
+			agent.path = agent.handle.session.sessionManager.getSessionFile() ?? agent.path;
+		} catch (error) {
+			await finish(agent, "failed", errorText(error));
+		}
+	}
+
+	function hooks(agent: Agent): ChildOptions["hooks"] {
+		return {
+			ask: (question) => new Promise((answer) => {
+				agent.question = { text: question, answer };
+				setState(agent, "asking");
+				agent.parent.deliver({
+					customType: ASK, details: { id: agent.id, question },
+					content: `Agent ${agent.id} asks:\n${question}\n\nAnswer with agent_send({ id: "${agent.id}", message }).`,
+				}, true);
+			}),
+			onStart: () => { if (agent.state === "waiting") setState(agent, "running"); },
+			onSettled: () => void settle(agent),
+			onTool: (name, args) => { agent.activity = toolLine(name, args); changed(); },
+			onMessage: (text, tokens, cost) => {
+				agent.tokens += tokens;
+				agent.cost += cost;
+				if (text) agent.activity = firstLine(text);
+				changed();
+			},
+		};
+	}
+
+	async function settle(agent: Agent) {
+		if (agent.stopping || !agent.handle || (agent.state !== "running" && agent.state !== "waiting")) return;
+		const last = agent.handle.last();
+		if (last.stopReason === "error" || last.stopReason === "aborted") return finish(agent, "failed", last.error ?? "The model request failed");
+		return finish(agent, "done", "finished");
+	}
+
+	async function finish(agent: Agent, state: EndState, reason: string) {
+		const handle = agent.handle;
+		agent.handle = undefined;
+		if (handle) {
+			agent.text = handle.last().text || agent.text;
+			agent.endId = handle.end(state, reason);
+			agent.path = handle.session.sessionManager.getSessionFile() ?? agent.path;
+			await handle.dispose().catch(() => {});
+		}
+		agent.question = undefined;
+		agent.error = state === "failed" ? reason : undefined;
+		agent.ended = now();
+		setState(agent, state);
+		report(agent);
+		schedule();
+	}
+
+	function report(agent: Agent) {
+		// Interrupted agents report when they are resumed; their finished siblings report on reopen.
+		if (agent.state === "interrupted") return;
+		const group = agent.groupId ? groups.get(agent.groupId) : undefined;
+		if (group && !group.reported) {
+			const members = group.ids.map((id) => agents.get(id)!);
+			if (members.some(isActive)) return;
+			group.reported = true;
+			if (members.every((member) => member.state === "stopped")) return;
+			deliverResults(agent.parent, members);
+		} else if (agent.state !== "stopped") deliverResults(agent.parent, [agent]);
+	}
+
+	function deliverResults(node: Node, members: Agent[]) {
+		const counts = new Map<string, number>();
+		for (const member of members) counts.set(member.state, (counts.get(member.state) ?? 0) + 1);
+		const heading = members.length === 1 ? "" : `${members.length} agents finished (${[...counts].map(([state, count]) => `${count} ${state}`).join(", ")})\n\n`;
+		const details: ResultDetails = {
+			agents: members.map((member) => ({
+				id: member.id, endId: member.endId ?? `none-${member.id}`, state: member.state as EndState,
+				summary: firstLine(member.error ?? member.text), elapsed: (member.ended ?? now()) - member.created, tokens: member.tokens,
+			})),
+		};
+		node.deliver({ customType: RESULT, details, content: heading + members.map(resultText).join("\n\n") }, true);
+	}
+
+	function resultText(agent: Agent): string {
+		const head = `Agent ${agent.id} ${agent.state} · ${formatDuration((agent.ended ?? now()) - agent.created)} · ${formatTokens(agent.tokens)} tokens`;
+		const body = agent.state === "stopped" ? "(stopped)" : agent.text || "(no final message)";
+		return [head, agent.path && `Transcript: ${agent.path}`, agent.error && `Error: ${agent.error}`, body].filter(Boolean).join("\n");
+	}
+
+	async function stopAgent(agent: Agent, state: "stopped" | "interrupted", reason: string): Promise<boolean> {
+		if (!isActive(agent)) return false;
+		agent.stopping = true;
+		try {
+			await agent.starting;
+			if (!isActive(agent)) return false;
+			// Aborting fires the open ask's signal, which leaves the question open in the transcript.
+			if (agent.handle) await agent.handle.abort();
+			await finish(agent, state, reason);
+		} finally { agent.stopping = false; }
+		return true;
+	}
+
+	// --- spawning ----------------------------------------------------------------------------
+
+	async function validate(node: Node, tasks: TaskSpec[], ctx: ExtensionContext): Promise<{ errors: string[]; models: Model[] }> {
+		const errors: string[] = [];
+		const models: Model[] = [];
+		const tools = new Set(pi.getAllTools().map((tool) => tool.name).filter((name) => !name.startsWith("agent_")));
+		const parentModel = node.agent?.model ?? ctx.model;
+		for (const [index, task] of tasks.entries()) {
+			const label = tasks.length > 1 ? `Task ${index + 1}: ` : "";
+			if ((task.spawn || task.maxRuns !== undefined) && node !== main) errors.push(`${label}only the main session can create agents that spawn`);
+			let model = parentModel;
+			if (task.model) {
+				const slash = task.model.indexOf("/");
+				model = slash > 0 ? ctx.modelRegistry.find(task.model.slice(0, slash), task.model.slice(slash + 1)) : undefined;
+				if (!model) {
+					const examples = ctx.modelRegistry.getAvailable().slice(0, 8).map((m) => `${m.provider}/${m.id}`).join(", ");
+					errors.push(`${label}unknown model "${task.model}"; use provider/model-id, for example ${examples}`);
+				}
+			}
+			if (!model) errors.push(`${label}no model selected`);
+			else if (!ctx.modelRegistry.hasConfiguredAuth(model)) errors.push(`${label}no authentication configured for ${model.provider}/${model.id}`);
+			if (model) models.push(model);
+			if (task.thinking && !THINKING.includes(task.thinking as Thinking)) errors.push(`${label}thinking must be one of ${THINKING.join(", ")}`);
+			const unknownTools = (task.tools ?? []).filter((name) => !tools.has(name));
+			if (unknownTools.length) errors.push(`${label}unknown tools: ${unknownTools.join(", ")}`);
+			if (task.cwd && !(await stat(resolve(node.agent?.spec.cwd ?? ctx.cwd, task.cwd)).then((s) => s.isDirectory(), () => false))) errors.push(`${label}cwd is not a directory: ${task.cwd}`);
+		}
+		if (node.runs + tasks.length > node.maxRuns) errors.push(`Run limit of ${node.maxRuns} reached; finish your work and report.`);
+		return { errors, models };
+	}
+
+	function forkContext(node: Node, ctx: ExtensionContext): ChildOptions["fork"] {
+		const session = node.agent?.handle?.session;
+		const messages = session ? session.sessionManager.buildSessionProjection().messages : ctx.sessionManager.buildSessionProjection().messages;
+		return { messages: snapshot(messages), systemPrompt: session ? session.systemPrompt : ctx.getSystemPrompt() };
+	}
+
+	async function spawn(node: Node, tasks: TaskSpec[], ctx: ExtensionContext) {
+		const { errors, models } = await validate(node, tasks, ctx);
+		if (errors.length) throw new Error(errors.join("\n"));
+		const groupId = tasks.length > 1 ? newId() : undefined;
+		const thinking = (node.agent?.spec.thinking ?? ctx.thinkingLevel ?? "off") as Thinking;
+		const created: Agent[] = [];
+		for (const [index, task] of tasks.entries()) {
+			const model = models[index];
+			const spec = {
+				...task, model: `${model.provider}/${model.id}`, thinking: (task.thinking ?? thinking) as Thinking,
+				cwd: resolve(node.agent?.spec.cwd ?? ctx.cwd, task.cwd ?? "."),
+			};
+			const agent: Agent = {
+				id: newId(), spec, parent: node, groupId, state: "queued", model,
+				fork: task.context === "fork" ? forkContext(node, ctx) : undefined,
+				activity: "queued", text: "", tokens: 0, cost: 0, created: now(),
+			};
+			agents.set(agent.id, agent);
+			node.children.push(agent);
+			node.runs++;
+			created.push(agent);
+		}
+		if (groupId) groups.set(groupId, { ids: created.map((agent) => agent.id), reported: false });
+		schedule();
+		const details: SpawnDetails = { groupId, agents: created.map((agent) => ({ id: agent.id, state: agent.state, spec: agent.spec })) };
+		const lines = created.map((agent) => `${agent.id} ${agent.state}: ${firstLine(agent.spec.task, 60)}`);
+		const text = `${groupId ? `Started group ${groupId}; it reports once all its agents finish.` : "Started 1 agent."}\n${lines.join("\n")}\nResults arrive as messages and wake you. Do not wait or poll: end your turn when you have nothing else to do.`;
+		return { content: [{ type: "text" as const, text }], details };
+	}
+
+	// --- sending and stopping ----------------------------------------------------------------
+
+	/** Finds a child of `node` in the folders of sessions this one was forked from, and copies it here. */
+	async function adopt(node: Node, id: string): Promise<Agent | undefined> {
+		const ctx = env!.ctx;
+		const agentDir = await deps.agentDir();
+		const path = await findInForkHistory(agentDir, ctx.sessionManager.getHeader()?.parentSession, id);
+		const record = path && await readChild(path);
+		if (!record || record.parentId !== node.agent?.id) return undefined;
+		const spec = record.spec as Agent["spec"];
+		const slash = spec.model.indexOf("/");
+		const model = ctx.modelRegistry.find(spec.model.slice(0, slash), spec.model.slice(slash + 1)) ?? ctx.model;
+		if (!model) return undefined;
+		const copy = await deps.copy(path, await dir(), spec.cwd, id);
+		const state = record.state;
+		const agent: Agent = {
+			id, spec, parent: node, state, model, path: copy, activity: state, text: record.text,
+			tokens: record.tokens, cost: record.cost, created: now(), ended: now(), endId: record.endId,
+		};
+		agents.set(id, agent);
+		node.children.push(agent);
+		return agent;
+	}
+
+	async function send(node: Node, id: string, message: string): Promise<string> {
+		const agent = lookup(node, id) ?? await adopt(node, id);
+		if (!agent) throw unknown(node, id);
+		await agent.starting;
+		switch (agent.state) {
+			case "running":
+				await agent.handle!.steer(message);
+				return `Sent to ${id}; it sees the message after its current step.`;
+			case "asking": {
+				const question = agent.question!;
+				agent.question = undefined;
+				setState(agent, "running");
+				question.answer(message);
+				return `Answered ${id}.`;
+			}
+			case "waiting":
+				setState(agent, "running");
+				agent.handle!.run(message).catch((error) => { if (!agent.stopping) void finish(agent, "failed", errorText(error)); });
+				return `Sent to ${id}.`;
+			case "queued":
+				agent.next = `${agent.next ?? agent.spec.task}\n\n${message}`;
+				return `Added to ${id}'s task; it has not started yet.`;
+			default: {
+				if (node.runs >= node.maxRuns) throw new Error(`Run limit of ${node.maxRuns} reached; finish your work and report.`);
+				node.runs++;
+				agent.next = message;
+				agent.error = undefined;
+				agent.ended = undefined;
+				setState(agent, "queued");
+				schedule();
+				return agent.state === "queued" ? `Queued ${id} to resume; ${MAX_RUNNING} agents are already running.` : `Resumed ${id}.`;
+			}
+		}
+	}
+
+	async function stop(node: Node, ids: string[] | undefined): Promise<string> {
+		const targets = ids ? ids.map((id) => { const agent = lookup(node, id); if (!agent) throw unknown(node, id); return agent; }) : node.children.filter(isActive);
+		const lines: string[] = [];
+		for (const agent of targets) lines.push(await stopAgent(agent, "stopped", "agent_stop") ? `Stopped ${agent.id}.` : `${agent.id} had already ${agent.state === "stopped" ? "stopped" : `finished (${agent.state})`}.`);
+		return lines.join("\n") || "No agents are running.";
+	}
+
+	// --- status ------------------------------------------------------------------------------
+
+	function statusLine(agent: Agent): string {
+		const parts = [`${agent.id} ${agent.state}`, formatDuration((agent.ended ?? now()) - agent.created), `${formatTokens(agent.tokens)} tokens`];
+		const question = agent.question ? ` · asks: "${oneLine(agent.question.text, 60)}"` : "";
+		return `${parts.join(" · ")} — ${firstLine(agent.spec.task, 60)}${question}`;
+	}
+
+	async function status(node: Node, id: string | undefined): Promise<string> {
+		if (!id) return node.children.map(statusLine).join("\n") || "You have no agents.";
+		const agent = lookup(node, id);
+		if (!agent) throw unknown(node, id);
+		const messages = agent.handle ? agent.handle.session.messages : agent.path ? await readMessages(agent.path).catch(() => []) : [];
+		const recent = messages.filter((message: any) => message.role !== "system").slice(-10).map(describeMessage);
+		return [
+			statusLine(agent),
+			`Model: ${agent.spec.model} · thinking ${agent.spec.thinking} · cwd ${agent.spec.cwd}`,
+			agent.path && `Transcript: ${agent.path}`,
+			isActive(agent) && `Activity: ${agent.activity}`,
+			agent.error && `Error: ${agent.error}`,
+			recent.length && `Recent messages:\n${recent.join("\n")}`,
+			!isActive(agent) && agent.text && `Final message:\n${agent.text}`,
+		].filter(Boolean).join("\n");
+	}
+
+	// --- tools -------------------------------------------------------------------------------
+
+	function agentTools(node: Node): ToolDefinition<any, any>[] {
+		const isMain = node === main;
+		// A child's own context only knows its own model; spawning uses the main session's.
+		const useCtx = (ctx: ExtensionContext) => {
+			if (!isMain) return env!.ctx;
+			env = { pi, ctx };
+			return ctx;
+		};
+		const task = Type.Object({
+			task: Type.String({ description: "A complete brief: the objective, what to return, which tools and sources to use, and boundaries such as files it owns" }),
+			context: Type.Optional(stringEnum(["fresh", "fork"] as const, "fresh (default): only the brief. fork: a copy of your conversation, then the brief")),
+			model: Type.Optional(Type.String({ description: "provider/model-id; default: your model" })),
+			thinking: Type.Optional(stringEnum(THINKING, "Thinking level; default: yours")),
+			tools: Type.Optional(Type.Array(Type.String(), { description: "Only these tools; default: all of yours" })),
+			cwd: Type.Optional(Type.String({ description: "Working directory; default: yours" })),
+			timeout: Type.Optional(Type.Number({ minimum: 0, description: "Minutes of working time before it must wrap up; 0 for none" })),
+			files: Type.Optional(Type.Array(Type.String(), { description: "The only files or folders it may edit or write. Does not restrict bash." })),
+			...(isMain ? {
+				spawn: Type.Optional(Type.Boolean({ description: "Let this agent launch and manage its own agents (one level only)" })),
+				maxRuns: Type.Optional(Type.Number({ minimum: 1, description: "With spawn: most launches plus resumes it may make; default 30" })),
+			} : {}),
+		});
+		return [
+			{
+				name: "agent_spawn", label: "Spawn agents",
+				description: "Start background agents and return at once. Each agent's final message arrives later as a message that wakes you. Several tasks in one call form a group that reports once, when all have finished. Agents can't see each other or your conversation unless context is fork, so write each task as a complete brief. Never give two agents the same files to write; use files to enforce ownership. Don't wait or poll: end your turn and you will be woken.",
+				parameters: Type.Object({ tasks: Type.Array(task, { minItems: 1 }) }),
+				execute: async (_id, params: { tasks: TaskSpec[] }, _signal, _update, ctx) => spawn(node, params.tasks, useCtx(ctx)),
+			},
+			{
+				name: "agent_send", label: "Message agent",
+				description: "Send a message to one of your agents. A running agent sees it after its current step; an agent waiting on ask gets it as the answer; a finished, stopped, or interrupted agent resumes with it.",
+				parameters: Type.Object({ id: Type.String(), message: Type.String() }),
+				execute: async (_id, params: { id: string; message: string }, _signal, _update, ctx) => {
+					useCtx(ctx);
+					return { content: [{ type: "text", text: await send(node, params.id, params.message) }], details: undefined };
+				},
+			},
+			{
+				name: "agent_stop", label: "Stop agents",
+				description: "Stop agents, and any agents they started. Stopped agents send no result and can be resumed later with agent_send. Omit ids to stop all of your agents.",
+				parameters: Type.Object({ ids: Type.Optional(Type.Array(Type.String())) }),
+				execute: async (_id, params: { ids?: string[] }, _signal, _update, ctx) => {
+					useCtx(ctx);
+					return { content: [{ type: "text", text: await stop(node, params.ids) }], details: undefined };
+				},
+			},
+			{
+				name: "agent_status", label: "Agent status",
+				description: "List your agents, or with an id, show one agent's activity, recent messages, result, and transcript path. Results arrive on their own; don't use this to poll.",
+				parameters: Type.Object({ id: Type.Optional(Type.String()) }),
+				execute: async (_id, params: { id?: string }, _signal, _update, ctx) => {
+					useCtx(ctx);
+					return { content: [{ type: "text", text: await status(node, params.id) }], details: undefined };
+				},
+			},
+		];
+	}
+
+	for (const tool of agentTools(main)) pi.registerTool(tool);
+
+	return { agents, main, listeners, stopAgent, setEnv: (ctx: ExtensionContext) => { env = { pi, ctx }; } };
+}
+
+function describeMessage(message: any): string {
+	if (message.role === "user") return `user: ${firstLine(typeof message.content === "string" ? message.content : message.content.map((block: any) => block.text ?? "").join(" "))}`;
+	if (message.role === "toolResult") return `  → ${message.isError ? "error: " : ""}${firstLine(message.content.map((block: any) => block.text ?? "").join(" "), 70)}`;
+	if (message.role === "assistant") {
+		return message.content.map((block: any) => block.type === "toolCall" ? `tool: ${toolLine(block.name, block.arguments)}` : block.type === "text" ? `assistant: ${firstLine(block.text)}` : "").filter(Boolean).join("\n");
+	}
+	return `${message.role}: ${firstLine(typeof message.content === "string" ? message.content : "")}`;
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export default function agentsExtension(pi: ExtensionAPI) { registerAgents(pi); }

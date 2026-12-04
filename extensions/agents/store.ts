@@ -26,7 +26,7 @@ export type ChildRecord = StartData & {
 };
 /** Details stored on `agent_spawn` tool results and `agent-result` messages. */
 export type SpawnDetails = { groupId?: string; agents: { id: string; state: string; spec: TaskSpec }[] };
-export type ResultDetails = { agents: { id: string; endId: string; state: EndState }[] };
+export type ResultDetails = { agents: { id: string; endId: string; state: EndState; summary?: string; elapsed?: number; tokens?: number }[] };
 type Entry = { type: string; id?: string; customType?: string; data?: any; details?: any; message?: any };
 
 export const agentsDir = (agentDir: string, mainSessionId: string) => join(agentDir, "subagents", mainSessionId);
@@ -51,6 +51,11 @@ async function readEntries(path: string): Promise<Entry[]> {
 		try { entries.push(JSON.parse(line)); } catch { /* a crash can leave a partial last line */ }
 	}
 	return entries;
+}
+
+/** The conversation in a transcript, without system messages. */
+export async function readMessages(path: string): Promise<any[]> {
+	return (await readEntries(path)).flatMap((entry) => entry.type === "message" && entry.message.role !== "system" ? [entry.message] : []);
 }
 
 export async function readChild(path: string): Promise<ChildRecord | undefined> {
