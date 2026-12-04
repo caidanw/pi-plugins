@@ -67,6 +67,8 @@ export async function readChild(path: string): Promise<ChildRecord | undefined> 
 		}
 		const message = entry.type === "message" ? entry.message : undefined;
 		if (!message || message.role === "system") continue;
+		// Aborting mid-tool leaves an empty aborted reply; it is not part of the conversation.
+		if (message.role === "assistant" && message.stopReason === "aborted" && !message.content?.length) continue;
 		// Any conversation after an end entry means the child was resumed.
 		record.state = "interrupted";
 		record.endId = undefined;

@@ -51,7 +51,8 @@ test("child records reflect end entries, resumes, crashes, and usage", () => wit
 test("an unanswered ask stays open after a crash or quit, but not once answered", () => withDir(async (dir) => {
 	const asking = [header("ask001"), start("ask001"), user("go"), call("q1", "ask", { question: "Which DOM id?" })];
 	await writeSession(join(dir, "crash.jsonl"), asking);
-	await writeSession(join(dir, "quit.jsonl"), [...asking, result("q1", "ask", { interrupted: true }), end("e1", "interrupted")]);
+	const aborted = { type: "message", message: { role: "assistant", content: [], stopReason: "aborted" } };
+	await writeSession(join(dir, "quit.jsonl"), [...asking, result("q1", "ask", { interrupted: true }), aborted, end("e1", "interrupted")]);
 	await writeSession(join(dir, "answered.jsonl"), [...asking, result("q1", "ask")]);
 	await writeSession(join(dir, "redelivered.jsonl"), [...asking, result("q1", "ask", { interrupted: true }), end("e1", "interrupted"), user("The parent answered: #display")]);
 	const open = { toolCallId: "q1", question: "Which DOM id?" };
@@ -59,6 +60,7 @@ test("an unanswered ask stays open after a crash or quit, but not once answered"
 	const quit = await readChild(join(dir, "quit.jsonl"));
 	assert.deepEqual(quit.openAsk, open);
 	assert.equal(quit.state, "interrupted");
+	assert.equal(quit.turnEnded, false);
 	assert.equal((await readChild(join(dir, "answered.jsonl"))).openAsk, undefined);
 	assert.equal((await readChild(join(dir, "redelivered.jsonl"))).openAsk, undefined);
 }));
