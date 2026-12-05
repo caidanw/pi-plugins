@@ -48,6 +48,19 @@ export type ChildHandle = {
 	dispose(): Promise<void>;
 };
 
+const PROMPTS = new Set(["select", "confirm", "input", "editor", "custom"]);
+
+/** Children may ask the user, for example for a permission, but their notices and widgets would clutter the main screen. */
+function promptsOnly(ui: ExtensionContext["ui"]): ExtensionContext["ui"] {
+	return new Proxy(ui, {
+		get(target, property, receiver) {
+			const value = Reflect.get(target, property, receiver);
+			if (typeof value !== "function") return value;
+			return PROMPTS.has(String(property)) ? value.bind(target) : () => undefined;
+		},
+	});
+}
+
 export class Interrupted extends Error {
 	interrupted = true;
 }
@@ -93,8 +106,8 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 		noContextFiles: Boolean(options.fork),
 		systemPrompt: options.fork?.systemPrompt.replace(/<tools>[\s\S]*?<\/tools>/g, ""),
 		appendSystemPrompt: [options.agentTools ? `${PREAMBLE}\n${ORCHESTRATOR}` : PREAMBLE],
-		// This extension's child tools are registered below instead.
-		extensionsOverride: (result) => ({ ...result, extensions: result.extensions.filter((extension) => !extension.tools.has("agent_spawn")) }),
+		// The main extension (it owns /agents) stays out; a child's own agent tools are registered below.
+		extensionsOverride: (result) => ({ ...result, extensions: result.extensions.filter((extension) => !extension.commands.has("agents")) }),
 		extensionFactories: [
 			{ name: "codemode", factory: sdk.createCodemodeExtension({ mode: "on" }), builtin: true, replaceable: true },
 			{ name: "tool-search", factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
@@ -149,7 +162,7 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 	const { session } = await sdk.createAgentSession({ cwd, agentDir: sdk.getAgentDir(), model, modelRuntime, thinkingLevel: options.thinking, settingsManager, resourceLoader, sessionManager });
 	// Reuse the main session's request-time auth and provider handling, including OAuth refresh.
 	session.agent.streamFunction = (model, context, streamOptions) => ctx.modelRegistry.streamSimple(model, context, streamOptions);
-	await session.bindExtensions({ mode: ctx.mode, uiContext: ctx.hasUI ? ctx.ui : undefined });
+	await session.bindExtensions({ mode: ctx.mode, uiContext: ctx.hasUI ? promptsOnly(ctx.ui) : undefined });
 	const available = new Set(session.getAllTools().map((tool) => tool.name));
 	const wanted = spec.tools ?? pi.getActiveTools();
 	session.setActiveToolsByName([...wanted, "ask", ...(options.agentTools ?? []).map((tool) => tool.name)].filter((name) => available.has(name)));

@@ -246,7 +246,8 @@ async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agen
 				const status = `${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state))} ${theme.fg("accent", agent.id)} ${agent.state} · ${agent.spec.model} · ${formatDuration((agent.ended ?? Date.now()) - agent.created)} · ${formatTokens(agent.tokens)} tokens`;
 				const keys = `↑↓ PgUp PgDn scroll · G end${follow ? " (following)" : ""} · x stop · r resume · Esc close`;
 				return [status, theme.fg("dim", agent.path ?? "(no transcript yet)"), theme.fg("dim", "─".repeat(width)), ...visible, theme.fg("dim", keys)]
-					.map((line) => truncateToWidth(line, width));
+					// Padding covers whatever the overlay is drawn over.
+					.map((line) => truncateToWidth(line, width, "…", true));
 			},
 			handleInput(data: string) {
 				if (matchesKey(data, Key.escape) || data === "q") return close();
@@ -264,5 +265,5 @@ async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agen
 			},
 			invalidate() { cache = undefined; },
 		};
-	}, { overlay: true, overlayOptions: { width: "90%", maxHeight: "85%", anchor: "center" } });
+	}, { overlay: true, overlayOptions: { width: "100%", maxHeight: "85%", anchor: "center" } });
 }

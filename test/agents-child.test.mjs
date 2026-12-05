@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ownsPath, runChild } from "../extensions/agents/child.ts";
 import { findChildFile, readChild } from "../extensions/agents/store.ts";
+import { Type } from "typebox";
 import { loadPiAi } from "./sdk.mjs";
 
 async function withDir(fn) {
@@ -81,7 +82,7 @@ test("a fresh child records its transcript, limits tools and writes, and asks it
 	try {
 		assert.deepEqual(handle.session.getActiveToolNames().sort(), ["ask", "codemode", "read", "write"]);
 		assert.match(handle.session.systemPrompt, /You are a subagent/);
-		assert.doesNotMatch(handle.session.systemPrompt, /agent_spawn/);
+		assert.doesNotMatch(handle.session.systemPrompt, /You can launch your own agents/);
 		const settled = h.nextSettle();
 		await handle.run("Do it");
 		await settled;
@@ -113,7 +114,7 @@ test("a forked child sees its parent's context, and quitting mid-ask leaves the 
 	const handle = await runChild({
 		env: h.env, dir, start: { id: "def456", spec: { task: "Continue", context: "fork" } },
 		fork: { messages: [{ role: "user", content: "The secret plan is X", timestamp: 1 }], systemPrompt: "Parent prompt\n<tools>main tools</tools>" },
-		model: h.model, thinking: "off", cwd,
+		model: h.model, thinking: "off", cwd, agentTools: [{ name: "agent_spawn", label: "Spawn", description: "Spawn", parameters: Type.Object({}), execute: async () => ({ content: [], details: undefined }) }],
 		hooks: h.hooks((question) => new Promise(() => h.resolveAsking(question))),
 	}, h.host);
 	try {
@@ -121,6 +122,8 @@ test("a forked child sees its parent's context, and quitting mid-ask leaves the 
 		const run = handle.run("Continue");
 		assert.equal(await asking, "Proceed?");
 		assert.match(JSON.stringify(h.requests[0].messages), /The secret plan is X/);
+		assert.ok(handle.session.getActiveToolNames().includes("agent_spawn"), "an agent allowed to spawn gets its agent tools");
+		assert.match(handle.session.systemPrompt, /You can launch your own agents/);
 		assert.match(handle.session.systemPrompt, /^Parent prompt/);
 		assert.match(handle.session.systemPrompt, /You are a subagent/);
 		assert.doesNotMatch(handle.session.systemPrompt, /main tools/);
