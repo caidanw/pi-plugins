@@ -43,6 +43,35 @@ The side agent loads the configured Pi plugins and MCP integrations, including f
 
 This is a trusted side agent, not a sandbox: approved shell commands and MCP tools can modify files or Git state. Loaded permission plugins still apply alongside `/btw`'s confirmation gate. Programmatically injected, inline-only extensions without a loadable file cannot be inherited. Known secrets are redacted from results; do not ask it to display credentials.
 
+### Background agents
+
+Lets the model run child agents in the background while you keep working. Ask for it in plain language, for example "have two agents review the auth and billing modules in parallel". Each child runs inside Pi with its own conversation and reports its final message back to the agent that started it.
+
+The model gets four tools:
+
+- `agent_spawn` starts one or more agents and returns at once. Several tasks in one call form a group that reports once, when all have finished. Each task can set its model, thinking level, tools, working directory, timeout, and `context: "fork"` to start from a copy of the conversation instead of only its brief.
+- `agent_send` messages an agent: it redirects a running agent, answers an agent's question, or resumes a finished, stopped, or interrupted one.
+- `agent_stop` stops agents and anything they started. Stopped agents send no result and can be resumed.
+- `agent_status` lists agents, or shows one agent's activity, recent messages, and transcript path.
+
+A child can ask its parent a question with `ask` and waits for the answer. Results and questions wake an idle parent; a busy parent sees them after its current tool call.
+
+The main session can let an agent start its own agents with `spawn: true`, for example an orchestrator that briefs workers and reviewers. Its agents report to it, not to you, and it reports only once all of them have finished. Its agents cannot spawn further. `maxRuns` (default 30) caps how many launches and resumes it can make.
+
+At most 20 agents run at once; the rest queue. Each agent has 30 minutes of working time by default, not counting time spent queued, waiting for an answer, or waiting on its own agents. When time runs out it is told to wrap up, and stopped 2 minutes later. Change the default in `~/.pi/agent/settings.json`; `0` means no limit:
+
+```json
+{ "agents": { "timeoutMinutes": 30 } }
+```
+
+`files` limits which files or folders an agent may change with `edit` and `write`. It does not restrict `bash`.
+
+A status line above the editor shows active agents. `/agents` lists every agent in the session; select one to watch its conversation live, stop it with `x`, or resume it with `r`.
+
+Each agent's conversation is a normal Pi session file in `~/.pi/agent/subagents/<session-id>/`, kept apart from your sessions. Quitting, switching sessions, or a crash interrupts running agents; when you open the session again, Pi asks whether to resume them. Results that never arrived are added to the conversation.
+
+Children load your extensions, skills, and MCP servers, and run with your permissions. Permission prompts from your extensions still appear.
+
 ### Plan execution
 
 Turn a Markdown implementation plan into an approved task DAG, then run each task with a fresh worker:
@@ -58,6 +87,8 @@ Execution is sequential. For new graphs, the controller requires a clean impleme
 ## Security
 
 Pi extensions run with your full system permissions. Review extension source before installing. Plan execution runs approved, model-generated verification commands through your shell with your permissions. Workers are not OS-sandboxed, so do not execute untrusted plans.
+
+Background agents act on their own with your permissions, including shell commands. Parallel agents can overwrite each other's files unless each one is limited with `files`, and `files` does not cover `bash`.
 
 ## License
 
