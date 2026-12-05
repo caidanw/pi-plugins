@@ -1,4 +1,4 @@
-import { registerAgents } from "../extensions/agents/index.ts";
+import { registerAgents } from "../extensions/agents.ts";
 
 export const tick = () => new Promise((resolve) => setImmediate(resolve));
 

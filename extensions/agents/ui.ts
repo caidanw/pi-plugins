@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Key, matchesKey, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import type { Agent, Node } from "./index.ts";
+import type { Agent, Node } from "../agents.ts";
 import { ASK, NOTE, readMessages, RESULT, type ResultDetails } from "./store.ts";
 
 /** Text formatting shared by tool results, status lines, and the viewer. */

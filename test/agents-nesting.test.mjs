@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GRACE_MS, MAX_RUNNING } from "../extensions/agents/index.ts";
+import { GRACE_MS, MAX_RUNNING } from "../extensions/agents.ts";
 import { harness, ids, text, tick } from "./agents-harness.mjs";
 
 /** Spawns an orchestrator and returns a caller for its own agent tools. */

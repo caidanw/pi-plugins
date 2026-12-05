@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_RUNNING } from "../extensions/agents/index.ts";
+import { MAX_RUNNING } from "../extensions/agents.ts";
 import { harness, ids, text, tick } from "./agents-harness.mjs";
 
 test("an agent runs in the background and its result wakes the parent", async () => {

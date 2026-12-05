@@ -3,10 +3,10 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { snapshot } from "../btw/core.ts";
-import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./child.ts";
-import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./store.ts";
-import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./ui.ts";
+import { snapshot } from "./btw/core.ts";
+import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./agents/child.ts";
+import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./agents/store.ts";
+import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./agents/ui.ts";
 
 export const MAX_RUNNING = 20;
 export const GRACE_MS = 2 * 60_000;
