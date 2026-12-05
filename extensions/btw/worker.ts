@@ -1,6 +1,7 @@
 import { access, realpath } from "node:fs/promises";
-import { isAbsolute, relative } from "node:path";
+import { relative } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, SessionProjection } from "@earendil-works/pi-coding-agent";
+import { builtinExtensions, childModelRuntime, copyMcpServers, disposeSession, extensionPaths, useMainStreaming } from "../lib/child-session.ts";
 import { FileGuard, LOCAL_TOOLS, messageText, needsApproval, type MainActivity, type Redactor } from "./core.ts";
 
 const POLICY = `You are a one-off background side agent. Complete only the user's /btw request and return a concise answer or action summary.
@@ -27,16 +28,7 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 	const { ctx, request, signal, redactor } = options;
 	const cwd = await realpath(ctx.cwd);
 	if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) throw new Error("No authenticated active model");
-	const modelRuntime = await sdk.ModelRuntime.create({ signal });
-	const provider = ctx.modelRegistry.getProvider(ctx.model.provider);
-	if (provider) modelRuntime.registerNativeProvider(provider);
-	// OAuth access tokens are not API-key credentials; keep the stored subscription login intact.
-	if (!ctx.modelRegistry.isUsingOAuth(ctx.model)) {
-		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model);
-		if (!auth.ok) throw new Error("Could not resolve side-agent authentication");
-		if (auth.apiKey) await modelRuntime.setRuntimeApiKey(ctx.model.provider, auth.apiKey, { signal });
-	}
-	await modelRuntime.refresh({ allowNetwork: false, providers: [ctx.model.provider], signal });
+	const modelRuntime = await childModelRuntime(sdk, ctx, ctx.model, signal);
 	const pending = new Map<string, string>();
 	const uncertain = new Set<string>();
 	let tokens = 0, cost = 0;
@@ -65,25 +57,19 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 	const guard = new FileGuard(signal, options.main, redactor, (path) => confirm("Git file edit", path));
 	const settingsManager = sdk.SettingsManager.create(ctx.cwd, sdk.getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
 	settingsManager.applyOverrides({ retry: { enabled: false }, compaction: { enabled: false }, cacheWarming: "off" });
-	const additionalExtensionPaths = [...new Set([
-		...options.pi.getAllTools().map((tool) => tool.sourceInfo.path),
-		...options.pi.getCommands().filter((command) => command.source === "extension").map((command) => command.sourceInfo.path),
-	])].filter(isAbsolute);
+	const additionalExtensionPaths = extensionPaths(options.pi);
 	const resourceLoader = new sdk.DefaultResourceLoader({
 		cwd: ctx.cwd, agentDir: sdk.getAgentDir(), settingsManager, additionalExtensionPaths,
 		noContextFiles: true, // Already included in the captured main prompt.
 		extensionsOverride: (result) => ({ ...result, extensions: result.extensions.filter((extension) => !extension.commands.has("btw")) }),
 		systemPrompt: `${options.systemPrompt.replace(/<tools>[\s\S]*?<\/tools>/g, "")}\n\n${POLICY}`,
 		extensionFactories: [
-			{ name: "codemode", factory: sdk.createCodemodeExtension({ mode: "on" }), builtin: true, replaceable: true },
-			{ name: "tool-search", factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
-			{ name: "mcp", factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
+			...builtinExtensions(sdk),
 			(pi) => {
 				pi.registerTool(sdk.createReadToolDefinition(ctx.cwd, { operations: { readFile: (path) => guard.read(path), access, detectImageMimeType: sdk.detectSupportedImageMimeTypeFromFile } }));
 				pi.registerTool(sdk.createEditToolDefinition(ctx.cwd, { operations: { readFile: (path) => guard.read(path), writeFile: (path, content) => guard.write(path, content), access } }));
 				pi.registerTool(sdk.createWriteToolDefinition(ctx.cwd, { operations: { writeFile: (path, content) => guard.write(path, content), mkdir: async () => {} } }));
-				const registered = new Set(pi.getMcpServers().map((server) => server.name));
-				for (const server of options.pi.getMcpServers()) if (!registered.has(server.name)) pi.registerMcpServer(server.name, server.config);
+				copyMcpServers(options.pi, pi);
 				pi.on("tool_call", async (event) => {
 					signal.throwIfAborted();
 					const tool = pi.getAllTools().find((tool) => tool.name === event.toolName);
@@ -119,8 +105,7 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 	signal.addEventListener("abort", abort, { once: true });
 	try {
 		signal.throwIfAborted();
-		// Reuse the parent's request-time auth/provider handling, including OAuth refresh.
-		session.agent.streamFunction = (model, context, streamOptions) => ctx.modelRegistry.streamSimple(model, context, streamOptions);
+		useMainStreaming(session, ctx);
 		session.agent.toolExecution = "sequential";
 		await session.bindExtensions({ mode: ctx.mode, uiContext: ctx.hasUI ? ctx.ui : undefined });
 		session.setActiveToolsByName([...session.getActiveToolNames(), ...LOCAL_TOOLS, "bash", "codemode", "tool_search"]);
@@ -143,7 +128,6 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 		for (const path of guard.changed) options.onEvidence(`Changed file: ${relative(cwd, path) || path}`);
 		options.onEvidence(`Side usage: ${tokens} tokens · $${cost.toFixed(4)}`);
 		signal.removeEventListener("abort", abort);
-		try { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); }
-		finally { session.dispose(); }
+		await disposeSession(session);
 	}
 }

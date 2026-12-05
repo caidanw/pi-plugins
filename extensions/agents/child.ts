@@ -1,7 +1,8 @@
-import { isAbsolute, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 import type { AgentSession, ExtensionAPI, ExtensionContext, SessionProjection, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { canonicalPath, messageText } from "../btw/core.ts";
+import { builtinExtensions, childModelRuntime, copyMcpServers, disposeSession, extensionPaths, useMainStreaming } from "../lib/child-session.ts";
 import { createChild, END, type EndState, type StartData } from "./store.ts";
 
 type Message = SessionProjection["messages"][number];
@@ -82,26 +83,13 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 	const { env: { pi, ctx }, model, cwd, hooks, start } = options;
 	const { spec } = start;
 	if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error(`No authentication configured for ${model.provider}/${model.id}`);
-	const modelRuntime = await sdk.ModelRuntime.create({});
-	const provider = ctx.modelRegistry.getProvider(model.provider);
-	if (provider) modelRuntime.registerNativeProvider(provider);
-	// OAuth access tokens are not API-key credentials; keep the stored subscription login intact.
-	if (!ctx.modelRegistry.isUsingOAuth(model)) {
-		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-		if (!auth.ok) throw new Error(`Could not resolve authentication for ${model.provider}/${model.id}`);
-		if (auth.apiKey) await modelRuntime.setRuntimeApiKey(model.provider, auth.apiKey);
-	}
-	await modelRuntime.refresh({ allowNetwork: false, providers: [model.provider] });
+	const modelRuntime = await childModelRuntime(sdk, ctx, model);
 
 	const settingsManager = sdk.SettingsManager.create(cwd, sdk.getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
 	settingsManager.applyOverrides({ cacheWarming: "off" });
-	const extensionPaths = [...new Set([
-		...pi.getAllTools().map((tool) => tool.sourceInfo.path),
-		...pi.getCommands().filter((command) => command.source === "extension").map((command) => command.sourceInfo.path),
-	])].filter(isAbsolute);
 	let asking = false;
 	const resourceLoader = new sdk.DefaultResourceLoader({
-		cwd, agentDir: sdk.getAgentDir(), settingsManager, additionalExtensionPaths: extensionPaths,
+		cwd, agentDir: sdk.getAgentDir(), settingsManager, additionalExtensionPaths: extensionPaths(pi),
 		// A fork reuses the parent's prompt, which already contains the context files.
 		noContextFiles: Boolean(options.fork),
 		systemPrompt: options.fork?.systemPrompt.replace(/<tools>[\s\S]*?<\/tools>/g, ""),
@@ -109,9 +97,7 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 		// The main extension (it owns /agents) stays out; a child's own agent tools are registered below.
 		extensionsOverride: (result) => ({ ...result, extensions: result.extensions.filter((extension) => !extension.commands.has("agents")) }),
 		extensionFactories: [
-			{ name: "codemode", factory: sdk.createCodemodeExtension({ mode: "on" }), builtin: true, replaceable: true },
-			{ name: "tool-search", factory: sdk.createToolSearchExtension(), builtin: true, replaceable: true },
-			{ name: "mcp", factory: sdk.createMcpExtension(), builtin: true, replaceable: true },
+			...builtinExtensions(sdk),
 			(child) => {
 				child.registerTool({
 					name: "ask", label: "Ask",
@@ -135,8 +121,7 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 					},
 				});
 				for (const tool of options.agentTools ?? []) child.registerTool(tool);
-				const registered = new Set(child.getMcpServers().map((server) => server.name));
-				for (const server of pi.getMcpServers()) if (!registered.has(server.name)) child.registerMcpServer(server.name, server.config);
+				copyMcpServers(pi, child);
 				if (spec.files) {
 					const files = spec.files;
 					child.on("tool_call", async (event) => {
@@ -160,8 +145,7 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 		}
 	}
 	const { session } = await sdk.createAgentSession({ cwd, agentDir: sdk.getAgentDir(), model, modelRuntime, thinkingLevel: options.thinking, settingsManager, resourceLoader, sessionManager });
-	// Reuse the main session's request-time auth and provider handling, including OAuth refresh.
-	session.agent.streamFunction = (model, context, streamOptions) => ctx.modelRegistry.streamSimple(model, context, streamOptions);
+	useMainStreaming(session, ctx);
 	await session.bindExtensions({ mode: ctx.mode, uiContext: ctx.hasUI ? promptsOnly(ctx.ui) : undefined });
 	const available = new Set(session.getAllTools().map((tool) => tool.name));
 	const wanted = spec.tools ?? pi.getActiveTools();
@@ -189,9 +173,6 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 			const text = assistants.map((message) => messageText(message.content)).filter(Boolean).at(-1) ?? "";
 			return { stopReason: final?.stopReason, error: final?.errorMessage, text };
 		},
-		async dispose() {
-			try { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); }
-			finally { session.dispose(); }
-		},
+		dispose: () => disposeSession(session),
 	};
 }
