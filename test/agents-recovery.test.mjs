@@ -128,3 +128,27 @@ test("a queued agent stopped before it starts is recorded so it isn't resumed la
 	await h.call("agent_stop", { ids: [queued] });
 	assert.deepEqual(h.appended, [{ type: "agent-stopped", data: { id: queued } }]);
 });
+
+test("after a fork, agent_send finds an agent in the earlier session's folder and resumes a copy", async () => {
+	const agentDir = await mkdtemp(join(tmpdir(), "agents-fork-"));
+	try {
+		const earlier = join(agentDir, "earlier.jsonl");
+		await writeFile(earlier, JSON.stringify(header("main-0")) + "\n");
+		const oldDir = join(agentDir, "subagents/main-0");
+		await mkdir(oldDir, { recursive: true });
+		const original = join(oldDir, "1_old001.jsonl");
+		await writeFile(original, [header("old001"), start("old001"), user("task old001"), say("Old result"), end("e1", "done")].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+		const copies = [];
+		const h = harness({ header: { parentSession: earlier }, deps: {
+			agentDir: async () => agentDir,
+			copy: async (path, dir, cwd, id) => { copies.push({ path, dir, cwd, id }); return join(dir, `2_${id}.jsonl`); },
+		} });
+		assert.match(text(await h.call("agent_status", {})), /no agents/);
+		assert.match(text(await h.call("agent_send", { id: "old001", message: "Follow up" })), /Resumed old001/);
+		assert.deepEqual(copies, [{ path: original, dir: join(agentDir, "subagents/main-1"), cwd: process.cwd(), id: "old001" }]);
+		const child = h.children.get("old001");
+		assert.equal(child.options.path, join(agentDir, "subagents/main-1/2_old001.jsonl"));
+		assert.deepEqual(child.runs, ["Follow up"]);
+		await assert.rejects(h.call("agent_send", { id: "zzz999", message: "hi" }), /Unknown agent "zzz999"/);
+	} finally { await rm(agentDir, { recursive: true, force: true }); }
+});

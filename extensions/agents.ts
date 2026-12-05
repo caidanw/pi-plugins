@@ -567,6 +567,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			for (const record of spawned(entries)) if (!agents.has(record.id)) restore(record, node, ctx);
 			const delivered = deliveredEnds(entries);
 			const undelivered = node.children.filter((agent) => ["done", "failed", "timeout"].includes(agent.state) && agent.endId && !delivered.has(agent.endId));
+			// shortcut: groups aren't rebuilt after a restart, so results report one agent at a time; rebuild them from the start entries' groupId if that gets noisy.
 			for (const agent of undelivered) deliverResults(node, [agent], false);
 		}
 		const interrupted = [...agents.values()].filter((agent) => agent.state === "interrupted");
