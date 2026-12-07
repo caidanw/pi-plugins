@@ -37,23 +37,9 @@ export function messageText(content: unknown): string {
 	return content.flatMap((block) => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n");
 }
 
-export class Redactor {
-	private values = new Set<string>();
-
-	observe(text: string): void {
-		for (const match of text.matchAll(/(?:^|\n)\s*(?:export\s+)?[\w.-]+\s*=\s*(.*)/g)) {
-			const value = match[1].trim().replace(/^(["'])(.*)\1$/, "$2");
-			if (value) this.values.add(value);
-		}
-		for (const match of text.matchAll(/\b(?:sk-[\w-]+|gh[pousr]_[\w]+|Bearer\s+[\w.+/=-]+)/g)) this.values.add(match[0]);
-		for (const match of text.matchAll(/"[\w.-]*(?:token|secret|password|api_key)[\w.-]*"\s*:\s*"([^"\n]+)"/gi)) this.values.add(match[1]);
-	}
-
-	clean(text: string): string {
-		let result = stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-		for (const value of [...this.values].sort((a, b) => b.length - a.length)) result = result.replaceAll(value, "[redacted]");
-		return result.replace(/\b([\w.-]*(?:TOKEN|SECRET|PASSWORD|API_KEY)[\w.-]*)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]");
-	}
+/** Strips terminal escapes and control characters before display. */
+export function sanitize(text: string): string {
+	return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
 }
 
 export async function canonicalPath(path: string): Promise<string> {
@@ -74,13 +60,11 @@ export class FileGuard {
 
 	private signal: AbortSignal;
 	private main: MainActivity;
-	private redactor: Redactor;
 	private approveGitFile: (path: string) => Promise<boolean>;
 
-	constructor(signal: AbortSignal, main: MainActivity, redactor: Redactor, approveGitFile: (path: string) => Promise<boolean>) {
+	constructor(signal: AbortSignal, main: MainActivity, approveGitFile: (path: string) => Promise<boolean>) {
 		this.signal = signal;
 		this.main = main;
-		this.redactor = redactor;
 		this.approveGitFile = approveGitFile;
 	}
 
@@ -89,7 +73,6 @@ export class FileGuard {
 		const epoch = this.main.epoch;
 		const content = await readFile(target);
 		if (!this.versions.has(target)) this.versions.set(target, { content: Buffer.from(content), epoch });
-		this.redactor.observe(content.toString("utf8"));
 		return content;
 	}
 
@@ -115,6 +98,5 @@ export class FileGuard {
 		await writeFile(target, content, { encoding: "utf8", mode: 0o600 });
 		this.changed.add(target);
 		this.versions.set(target, { content: Buffer.from(content), epoch });
-		if (/(?:^|\.)env(?:\.|$)/i.test(basename(target))) this.redactor.observe(content);
 	}
 }

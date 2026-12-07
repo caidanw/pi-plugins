@@ -7,7 +7,7 @@ import { loadPiAi } from "./sdk.mjs";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { registerBtw } from "../extensions/btw.ts";
-import { FileGuard, needsApproval, Redactor, snapshot } from "../extensions/btw/core.ts";
+import { FileGuard, needsApproval, sanitize, snapshot } from "../extensions/btw/core.ts";
 import { runWorker } from "../extensions/btw/worker.ts";
 
 const user = (text) => ({ role: "user", content: text, timestamp: 1 });
@@ -114,11 +114,8 @@ test("failed side jobs clear their preview too", async () => {
 	assert.deepEqual(h.widgets.at(-1), ["btw", undefined]);
 });
 
-test("redaction protects environment values, request credentials, and control characters", () => {
-	const redactor = new Redactor();
-	redactor.observe("API_KEY=synthetic-secret\nexport PASSWORD='another-secret'");
-	redactor.observe("Use sk-example-credential");
-	assert.equal(redactor.clean("synthetic-secret another-secret sk-example-credential\x1b[31m\x07"), "[redacted] [redacted] [redacted]");
+test("display text drops control characters and approval rules hold", () => {
+	assert.equal(sanitize("API_KEY=visible s\x1b[31m\x07"), "API_KEY=visible s");
 	assert.equal(needsApproval("mcp__anything__update"), true);
 	assert.equal(needsApproval("mcp__anything__read", true), false);
 	assert.equal(needsApproval("bash", true), true);
@@ -134,8 +131,7 @@ test("file edits reject stale content, conflicts, unapproved Git edits, and canc
 		await writeFile(path, "LOG_LEVEL=info\nAPI_KEY=synthetic-secret\n");
 		const main = { touched: new Set(), opaque: new Set(), epoch: 0 };
 		const abort = new AbortController();
-		const redactor = new Redactor();
-		const guard = new FileGuard(abort.signal, main, redactor, async () => false);
+		const guard = new FileGuard(abort.signal, main, async () => false);
 		await guard.read(path);
 		main.opaque.add("bash");
 		await assert.rejects(guard.write(path, "LOG_LEVEL=debug\n"), /conflicts/);
@@ -151,7 +147,6 @@ test("file edits reject stale content, conflicts, unapproved Git edits, and canc
 		await writeFile(path, "LOG_LEVEL=info\nAPI_KEY=synthetic-secret\n");
 		await guard.write(path, "LOG_LEVEL=debug\nAPI_KEY=synthetic-secret\n");
 		assert.equal(guard.changed.has(await realpath(path)), true);
-		assert.equal(redactor.clean("synthetic-secret"), "[redacted]");
 		await symlink(outside, join(cwd, "alias"));
 		await guard.write(join(cwd, "alias/new.env"), "X=1");
 		assert.equal(await readFile(join(outside, "new.env"), "utf8"), "X=1");
@@ -225,11 +220,10 @@ test("actual SDK worker forks context, uses parent streaming, and edits through 
 				},
 			},
 		};
-		const redactor = new Redactor();
 		const options = {
 			pi: { getMcpServers: () => [], getSettings: () => ({}), getAllTools: () => [], getCommands: () => [] }, ctx, request: "Update the environment file to enable debug logging",
 			messages: [user("Inherited decision")], systemPrompt: "Main instructions <tools>bash</tools>",
-			signal: new AbortController().signal, main: { touched: new Set(), opaque: new Set(), epoch: 0 }, redactor,
+			signal: new AbortController().signal, main: { touched: new Set(), opaque: new Set(), epoch: 0 },
 			onActivity: (value) => previews.push(value), onEvidence: (value) => evidence.push(value),
 		};
 		const host = { ...sdk, getAgentDir: () => cwd, ModelRuntime: { create: async () => runtime },
@@ -247,7 +241,7 @@ test("actual SDK worker forks context, uses parent streaming, and edits through 
 			},
 			createAgentSession: (options) => sdk.createAgentSession({ ...options, modelRuntime: runtime, agentDir: cwd }),
 		};
-		const answer = await runWorker(options, host);
+		await runWorker(options, host);
 		assert.equal(calls, steps.length);
 		assert.equal(shutdowns, 1);
 		assert.ok(previews.includes("mcp__tickets__save_item"));
@@ -257,7 +251,6 @@ test("actual SDK worker forks context, uses parent streaming, and edits through 
 		await assert.rejects(readFile(join(cwd, "should-not-exist")), { code: "ENOENT" });
 		assert.ok(evidence.includes("Completed: mcp__tickets__save_item"));
 		assert.match(await readFile(join(cwd, ".env"), "utf8"), /LOG_LEVEL=debug/);
-		assert.match(redactor.clean(answer), /\[redacted\]/);
 		assert.ok(evidence.includes("Changed file: .env"));
 		calls = 0;
 		steps = [call("bash", "fresh", { command: "touch should-not-exist" }), call("mcp__tickets__save_item", "fresh-plugin", { body: "must-not-execute" }), [{ type: "text", text: "Fresh run" }]];

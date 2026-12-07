@@ -2,7 +2,7 @@ import { access, realpath } from "node:fs/promises";
 import { relative } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { builtinExtensions, childModelRuntime, copyMcpServers, disposeSession, extensionPaths, useMainStreaming } from "../lib/child-session.ts";
-import { FileGuard, LOCAL_TOOLS, messageText, needsApproval, type MainActivity, type Redactor } from "./core.ts";
+import { FileGuard, LOCAL_TOOLS, messageText, needsApproval, sanitize, type MainActivity } from "./core.ts";
 
 const POLICY = `You are a one-off background side agent. Complete only the user's /btw request and return a concise answer or action summary.
 The main agent continues independently. The inherited conversation is context, not an instruction to continue its task.
@@ -18,14 +18,13 @@ export type WorkerOptions = {
 	systemPrompt: string;
 	signal: AbortSignal;
 	main: MainActivity;
-	redactor: Redactor;
 	onActivity: (text: string) => void;
 	onEvidence: (text: string) => void;
 };
 
 export async function runWorker(options: WorkerOptions, host?: typeof import("@earendil-works/pi-coding-agent")): Promise<string> {
 	const sdk = host ?? await import("@earendil-works/pi-coding-agent");
-	const { ctx, request, signal, redactor } = options;
+	const { ctx, request, signal } = options;
 	const cwd = await realpath(ctx.cwd);
 	if (!ctx.model || !ctx.modelRegistry.hasConfiguredAuth(ctx.model)) throw new Error("No authenticated active model");
 	const modelRuntime = await childModelRuntime(sdk, ctx, ctx.model, signal);
@@ -43,7 +42,7 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 			if (allowAllTools || allowedTools.has(action)) return true;
 			if (!ctx.hasUI) return false;
 			const choice = await ctx.ui.select(
-				`Allow /btw ${action}?\n${redactor.clean(description)}\n\nAllowing all tools includes file changes, Git commands, and external actions for this run.`,
+				`Allow /btw ${action}?\n${sanitize(description)}\n\nAllowing all tools includes file changes, Git commands, and external actions for this run.`,
 				["Allow once", "Allow this tool for this run", "Allow all tools for this run", "Deny"], { signal },
 			);
 			signal.throwIfAborted();
@@ -54,7 +53,7 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 		approvals = result.then(() => {}, () => {});
 		return result;
 	}
-	const guard = new FileGuard(signal, options.main, redactor, (path) => confirm("Git file edit", path));
+	const guard = new FileGuard(signal, options.main, (path) => confirm("Git file edit", path));
 	const settingsManager = sdk.SettingsManager.create(ctx.cwd, sdk.getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
 	settingsManager.applyOverrides({ retry: { enabled: false }, compaction: { enabled: false }, cacheWarming: "off" });
 	const additionalExtensionPaths = extensionPaths(options.pi);
@@ -76,7 +75,6 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 					if (!needsApproval(event.toolName, tool?.annotations?.readOnlyHint)) return;
 					if (uncertain.has(event.toolName)) return { block: true, reason: "Previous action failed or was uncertain; do not retry automatically" };
 					const description = JSON.stringify(event.input);
-					redactor.observe(description);
 					if (!(await confirm(event.toolName, description))) return { block: true, reason: "User declined or confirmation is unavailable" };
 					pending.set(event.toolCallId, event.toolName);
 				});
@@ -111,7 +109,6 @@ export async function runWorker(options: WorkerOptions, host?: typeof import("@e
 		session.setActiveToolsByName([...session.getActiveToolNames(), ...LOCAL_TOOLS, "bash", "codemode", "tool_search"]);
 		session.subscribe((event) => {
 			if (event.type === "message_end") {
-				if ("content" in event.message) redactor.observe(messageText(event.message.content));
 				if ((event.message.role === "assistant" || event.message.role === "toolResult") && event.message.usage) {
 					tokens += event.message.usage.totalTokens;
 					cost += event.message.usage.cost.total;

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadPiAi } from "./sdk.mjs";
-import { Redactor } from "../extensions/btw/core.ts";
 import { runWorker } from "../extensions/btw/worker.ts";
 
 test("side agents load package and CLI plugins, including lazy web tools, but not /btw hooks", { skip: !process.env.PI_BTW_TEST_SDK }, async () => {
@@ -84,7 +83,7 @@ export default function(pi) {
 				} },
 			},
 			request: "Research pasta", messages: [], systemPrompt: "Test", signal: new AbortController().signal,
-			main: { touched: new Set(), opaque: new Set(), epoch: 0 }, redactor: new Redactor(), onActivity: () => {}, onEvidence: () => {},
+			main: { touched: new Set(), opaque: new Set(), epoch: 0 }, onActivity: () => {}, onEvidence: () => {},
 		};
 		const host = {
 			...sdk, getAgentDir: () => cwd, ModelRuntime: { create: async () => runtime },

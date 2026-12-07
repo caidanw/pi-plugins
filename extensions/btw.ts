@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { canonicalPath, messageText, Redactor, snapshot, type MainActivity } from "./btw/core.ts";
+import { canonicalPath, sanitize, snapshot, type MainActivity } from "./btw/core.ts";
 import { runWorker, type WorkerOptions } from "./btw/worker.ts";
 
 const READ_ONLY = new Set(["read", "grep", "find", "ls", "ffgrep", "fffind", "tool_search", "codemode"]);
@@ -11,7 +11,6 @@ type Job = {
 	sessionId: string;
 	leaf: string | null;
 	abort: AbortController;
-	redactor: Redactor;
 	activity: string;
 	started: number;
 	evidence: string[];
@@ -30,7 +29,7 @@ export function registerBtw(pi: ExtensionAPI, worker: (options: WorkerOptions) =
 		job.ctx.ui.setWidget("btw", (_tui, theme) => ({
 			render: (width) => [
 				truncateToWidth(theme.fg("accent", `btw · ${status} · ${Math.floor((Date.now() - job.started) / 1_000)}s`), width),
-				truncateToWidth(theme.fg("muted", `  ${job.redactor.clean(job.activity).replace(/\s+/g, " ")}`), width),
+				truncateToWidth(theme.fg("muted", `  ${sanitize(job.activity).replace(/\s+/g, " ")}`), width),
 			],
 			invalidate() {},
 		}));
@@ -95,14 +94,10 @@ export function registerBtw(pi: ExtensionAPI, worker: (options: WorkerOptions) =
 			let messages;
 			try { messages = snapshot(ctx.sessionManager.buildSessionProjection().messages); }
 			catch { ctx.ui.notify("Cannot safely snapshot the current conversation yet", "warning"); return; }
-			const redactor = new Redactor();
-			redactor.observe(request);
-			for (const message of messages) if ("content" in message) redactor.observe(messageText(message.content));
 			main.touched = new Set(paths.values());
 			const job: Job = {
 				ctx, sessionId: ctx.sessionManager.getSessionId(), leaf: ctx.sessionManager.getLeafId(),
-				abort: new AbortController(), redactor, started: Date.now(),
-				// Avoid displaying the request itself: it may contain a credential to write.
+				abort: new AbortController(), started: Date.now(),
 				activity: "Starting side agent", evidence: [], done: Promise.resolve(),
 			};
 			active = job;
@@ -115,21 +110,21 @@ export function registerBtw(pi: ExtensionAPI, worker: (options: WorkerOptions) =
 				let answer: string;
 				try {
 					answer = await worker({
-						pi, ctx: workerCtx, request, messages, systemPrompt, signal: job.abort.signal, main, redactor,
+						pi, ctx: workerCtx, request, messages, systemPrompt, signal: job.abort.signal, main,
 						onActivity: (text) => { job.activity = text; preview(job); },
 						onEvidence: (text) => { job.evidence.push(text); },
 					});
 				} catch (error) {
 					status = job.abort.signal.aborted ? "Cancelled" : "Failed";
 					answer = status === "Cancelled" ? "Side task cancelled. Completed actions were not undone."
-						: `Side task failed: ${redactor.clean(error instanceof Error ? error.message : String(error)).slice(0, 500)}. Check recorded actions before retrying.`;
+						: `Side task failed: ${sanitize(error instanceof Error ? error.message : String(error)).slice(0, 500)}. Check recorded actions before retrying.`;
 				} finally {
 					if (job.timer) clearInterval(job.timer);
 				}
 				if (job.abort.signal.aborted) status = "Cancelled";
 				try {
 					if (sameBranch(job)) {
-						const content = redactor.clean(`[btw ${status.toLowerCase()}]\n${answer.slice(0, 4_000)}\n${job.evidence.join("\n")}`);
+						const content = sanitize(`[btw ${status.toLowerCase()}]\n${answer.slice(0, 4_000)}\n${job.evidence.join("\n")}`);
 						pi.sendMessage({ customType: "btw-result", content, display: true }, { triggerTurn: false });
 					}
 				} finally {

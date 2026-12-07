@@ -41,7 +41,7 @@ One side task runs at a time. A small preview shows its current activity without
 
 The side agent loads the configured Pi plugins and MCP integrations, including file-based plugins identified from the main session's tools and commands. Extensions registering `/btw` are excluded to prevent recursive side jobs. Other plugins' normal hooks run, and their tools retain their existing exposure settings. Shell commands and external tools not marked read-only require confirmation, including nested calls from codemode. Every approval prompt offers **Allow once**, **Allow this tool for this run**, **Allow all tools for this run**, or **Deny**. Both bulk approvals expire with the current `/btw` task; nothing carries over to the next run. Approving all tools includes file changes, Git commands, Git metadata edits, and external actions. Parallel calls share one approval dialog. File edits reject detected main-agent conflicts and stale contents. Cancellation does not undo completed actions.
 
-This is a trusted side agent, not a sandbox: approved shell commands and MCP tools can modify files or Git state. Loaded permission plugins still apply alongside `/btw`'s confirmation gate. Programmatically injected, inline-only extensions without a loadable file cannot be inherited. Known secrets are redacted from results; do not ask it to display credentials.
+This is a trusted side agent, not a sandbox: approved shell commands and MCP tools can modify files or Git state. Loaded permission plugins still apply alongside `/btw`'s confirmation gate. Programmatically injected, inline-only extensions without a loadable file cannot be inherited.
 
 ### Background agents
 

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { loadPiAi } from "./sdk.mjs";
-import { Redactor } from "../extensions/btw/core.ts";
 import { runWorker } from "../extensions/btw/worker.ts";
 
 test("OAuth-only Codex stays OAuth in the side SDK preflight", { skip: !process.env.PI_BTW_TEST_SDK }, async () => {
@@ -38,7 +37,7 @@ test("OAuth-only Codex stays OAuth in the side SDK preflight", { skip: !process.
 			pi: { getMcpServers: () => [], getSettings: () => ({}), getAllTools: () => [], getCommands: () => [] },
 			ctx: { cwd, model, modelRegistry: registry, thinkingLevel: "off", hasUI: false, isProjectTrusted: () => false },
 			request: "One-off question", messages: [], systemPrompt: "Test instructions", signal: new AbortController().signal,
-			main: { touched: new Set(), opaque: new Set(), epoch: 0 }, redactor: new Redactor(), onActivity: () => {}, onEvidence: () => {},
+			main: { touched: new Set(), opaque: new Set(), epoch: 0 }, onActivity: () => {}, onEvidence: () => {},
 		}, {
 			...sdk, getAgentDir: () => cwd, ModelRuntime: { create: async () => child },
 			createMcpExtension: () => sdk.createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) }),
