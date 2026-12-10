@@ -70,7 +70,11 @@ A status line above the editor shows active agents. `/agents` lists every agent 
 
 Each agent's conversation is a normal Pi session file in `~/.pi/agent/subagents/<session-id>/`, kept apart from your sessions. Quitting, switching sessions, or a crash interrupts running agents; when you open the session again, Pi asks whether to resume them. Results that never arrived are added to the conversation.
 
-Children load your extensions, skills, and MCP servers, and run with your permissions. Permission prompts from your extensions still appear.
+Children load your extensions, skills, and MCP servers, and run with your permissions. Permission prompts from your extensions still appear. Children never get computer use: the `pi-computer-use` extension and its loader stay out of them, and `agent_spawn` rejects its tools.
+
+### Computer use on demand
+
+If [`pi-computer-use`](https://www.npmjs.com/package/@injaneity/pi-computer-use) is installed, its desktop and browser tools start switched off, which keeps about 2.8k tokens out of every request. The model loads them with `computer_use_enable` when a task needs to see or control the screen.
 
 ### Plan execution
 
