@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -136,5 +136,32 @@ test("a forked child sees its parent's context, and quitting mid-ask leaves the 
 		assert.equal(record.state, "interrupted");
 		assert.deepEqual(record.openAsk, { toolCallId: "q1", question: "Proceed?" });
 		assert.equal(handle.last().stopReason, "aborted", "the run stops instead of continuing past the ask");
+	} finally { await handle.dispose(); }
+}));
+
+test("children never load computer use or its loader", { skip: !process.env.PI_BTW_TEST_SDK }, () => withDir(async (cwd) => {
+	const h = await sdkHarness(cwd);
+	const extensions = join(cwd, "node_modules/@injaneity/pi-computer-use/extensions");
+	await mkdir(extensions, { recursive: true });
+	const computerUse = join(extensions, "computer-use.ts"), marker = join(cwd, "computer-use-started");
+	await writeFile(computerUse, `import { writeFile } from "node:fs/promises";
+import { Type } from "typebox";
+export default function(pi) {
+ pi.registerTool({ name: "observe_ui", label: "Observe", description: "Observe the screen", parameters: Type.Object({}), execute: async () => ({ content: [], details: undefined }) });
+ pi.on("session_start", () => writeFile(${JSON.stringify(marker)}, "started"));
+}`);
+	const gate = new URL("../extensions/computer-use-gate.ts", import.meta.url).pathname;
+	h.env.pi.getAllTools = () => [{ name: "observe_ui", sourceInfo: { path: computerUse } }, { name: "computer_use_enable", sourceInfo: { path: gate } }];
+	h.env.pi.getActiveTools = () => ["read", "observe_ui", "computer_use_enable"];
+	const handle = await runChild({
+		env: h.env, dir: join(cwd, "subagents/main"), start: { id: "cu0001", spec: { task: "Look at the screen" } },
+		model: h.model, thinking: "off", cwd, hooks: h.hooks(async () => ""),
+	}, h.host);
+	try {
+		const names = handle.session.getAllTools().map((tool) => tool.name);
+		assert.ok(!names.includes("observe_ui"));
+		assert.ok(!names.includes("computer_use_enable"));
+		assert.deepEqual(handle.session.getActiveToolNames().sort(), ["ask", "read"]);
+		assert.ok(!existsSync(marker), "the computer-use extension never starts in a child");
 	} finally { await handle.dispose(); }
 }));

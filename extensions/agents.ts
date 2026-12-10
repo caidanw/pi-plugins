@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { snapshot } from "./btw/core.ts";
+import { ENABLE_TOOL, isComputerUse } from "./lib/computer-use.ts";
 import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./agents/child.ts";
 import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./agents/store.ts";
 import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./agents/ui.ts";
@@ -303,7 +304,9 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	async function validate(node: Node, tasks: TaskSpec[], ctx: ExtensionContext): Promise<{ errors: string[]; models: Model[] }> {
 		const errors: string[] = [];
 		const models: Model[] = [];
-		const tools = new Set(pi.getAllTools().map((tool) => tool.name).filter((name) => !name.startsWith("agent_")));
+		const all = pi.getAllTools();
+		const computerUse = new Set(all.filter((tool) => tool.name === ENABLE_TOOL || isComputerUse(tool.sourceInfo?.path ?? "")).map((tool) => tool.name));
+		const tools = new Set(all.map((tool) => tool.name).filter((name) => !name.startsWith("agent_") && !computerUse.has(name)));
 		const parentModel = node.agent?.model ?? ctx.model;
 		for (const [index, task] of tasks.entries()) {
 			const label = tasks.length > 1 ? `Task ${index + 1}: ` : "";
@@ -321,7 +324,9 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			else if (!ctx.modelRegistry.hasConfiguredAuth(model)) errors.push(`${label}no authentication configured for ${model.provider}/${model.id}`);
 			if (model) models.push(model);
 			if (task.thinking && !THINKING.includes(task.thinking as Thinking)) errors.push(`${label}thinking must be one of ${THINKING.join(", ")}`);
-			const unknownTools = (task.tools ?? []).filter((name) => !tools.has(name));
+			const denied = (task.tools ?? []).filter((name) => computerUse.has(name));
+			if (denied.length) errors.push(`${label}agents can't use computer-use tools: ${denied.join(", ")}`);
+			const unknownTools = (task.tools ?? []).filter((name) => !tools.has(name) && !computerUse.has(name));
 			if (unknownTools.length) errors.push(`${label}unknown tools: ${unknownTools.join(", ")}`);
 			if (task.cwd && !(await stat(resolve(node.agent?.spec.cwd ?? ctx.cwd, task.cwd)).then((s) => s.isDirectory(), () => false))) errors.push(`${label}cwd is not a directory: ${task.cwd}`);
 		}

@@ -96,7 +96,7 @@ test("spawn validation rejects the whole call; overrides and forks are applied",
 	await assert.rejects(h.call("agent_spawn", { tasks: [
 		{ task: "a", model: "test/cheap" }, { task: "b", model: "nope" }, { task: "c", model: "other/noauth" },
 		{ task: "d", tools: ["read", "teleport"] }, { task: "e", thinking: "huge" }, { task: "f", cwd: "/does/not/exist" },
-		{ task: "g", tools: ["agent_spawn"] },
+		{ task: "g", tools: ["agent_spawn"] }, { task: "h", tools: ["read", "observe_ui", "computer_use_enable"] },
 	] }), (error) => {
 		assert.match(error.message, /Task 2: unknown model "nope"; use provider\/model-id, for example test\/main/);
 		assert.match(error.message, /Task 3: no authentication configured for other\/noauth/);
@@ -104,6 +104,7 @@ test("spawn validation rejects the whole call; overrides and forks are applied",
 		assert.match(error.message, /Task 5: thinking must be one of/);
 		assert.match(error.message, /Task 6: cwd is not a directory/);
 		assert.match(error.message, /Task 7: unknown tools: agent_spawn/);
+		assert.match(error.message, /Task 8: agents can't use computer-use tools: observe_ui, computer_use_enable/);
 		return true;
 	});
 	assert.equal(h.children.size, 0);

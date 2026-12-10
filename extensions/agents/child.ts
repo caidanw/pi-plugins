@@ -3,6 +3,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext, SessionProjection, T
 import { Type } from "typebox";
 import { canonicalPath, messageText } from "../btw/core.ts";
 import { builtinExtensions, childModelRuntime, copyMcpServers, disposeSession, extensionPaths, useMainStreaming } from "../lib/child-session.ts";
+import { ENABLE_TOOL, isComputerUse } from "../lib/computer-use.ts";
 import { createChild, END, type EndState, type StartData } from "./store.ts";
 
 type Message = SessionProjection["messages"][number];
@@ -95,7 +96,11 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 		systemPrompt: options.fork?.systemPrompt.replace(/<tools>[\s\S]*?<\/tools>/g, ""),
 		appendSystemPrompt: [options.agentTools ? `${PREAMBLE}\n${ORCHESTRATOR}` : PREAMBLE],
 		// The main extension (it owns /agents) stays out; a child's own agent tools are registered below.
-		extensionsOverride: (result) => ({ ...result, extensions: result.extensions.filter((extension) => !extension.commands.has("agents")) }),
+		// Agents never control the desktop or browsers, so computer use and its loader stay out too.
+		extensionsOverride: (result) => ({
+			...result,
+			extensions: result.extensions.filter((extension) => !extension.commands.has("agents") && !isComputerUse(extension.path) && !extension.tools.has(ENABLE_TOOL)),
+		}),
 		extensionFactories: [
 			...builtinExtensions(sdk),
 			(child) => {

@@ -12,7 +12,11 @@ export function harness({ entries = [], header = {}, deps: extra = {}, hasUI = f
 		on: (name, handler) => handlers.set(name, handler),
 		sendMessage: (message, options) => messages.push({ message, options }),
 		appendEntry: (type, data) => appended.push({ type, data }),
-		getAllTools: () => ["read", "write", "bash", "agent_spawn"].map((name) => ({ name })),
+		getAllTools: () => [
+			...["read", "write", "bash", "agent_spawn"].map((name) => ({ name, sourceInfo: { path: "builtin" } })),
+			{ name: "observe_ui", sourceInfo: { path: "/npm/node_modules/@injaneity/pi-computer-use/extensions/computer-use.ts" } },
+			{ name: "computer_use_enable", sourceInfo: { path: "/plugins/extensions/computer-use-gate.ts" } },
+		],
 		getActiveTools: () => ["read", "write", "bash"], getCommands: () => [], getMcpServers: () => [],
 	};
 	const models = [{ provider: "test", id: "main" }, { provider: "test", id: "cheap" }, { provider: "other", id: "noauth" }];
