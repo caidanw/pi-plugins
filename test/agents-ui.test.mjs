@@ -87,16 +87,18 @@ const KEYS = { "tui.select.up": "\x1b[A", "tui.select.down": "\x1b[B", "tui.sele
 const NAMES = { "tui.select.up": ["up"], "tui.select.down": ["down"], "tui.select.confirm": ["enter"], "tui.select.cancel": ["escape", "ctrl+c"] };
 const keybindings = { matches: (data, id) => KEYS[id] === data, getKeys: (id) => NAMES[id] };
 
-test("Down on an empty, focused prompt opens the agents picker while the session has agents", async () => {
+test("Down opens the agents picker only when the prompt editor itself has focus and is empty", async () => {
 	const handlers = new Map(), pickers = [];
-	let inputHandler, focused = { getText: () => "" }, editorText = "";
+	let inputHandler, text = "";
+	const promptEditor = { getText: () => text };
+	let focused = promptEditor;
 	const pi = { registerMessageRenderer() {}, registerCommand() {}, on: (name, handler) => handlers.set(name, handler) };
 	const ctx = {
 		mode: "tui",
 		ui: {
 			setWidget: (_key, factory) => { if (typeof factory === "function") factory({ getFocusedComponent: () => focused }, theme); },
 			onTerminalInput: (handler) => { inputHandler = handler; return () => {}; },
-			getEditorText: () => editorText,
+			getEditorText: () => text,
 			custom: (factory) => new Promise((resolve) => pickers.push(factory({ requestRender() {} }, theme, keybindings, resolve))),
 			notify() {},
 		},
@@ -108,16 +110,26 @@ test("Down on an empty, focused prompt opens the agents picker while the session
 	assert.equal(inputHandler(down), undefined, "no agents: Down keeps its normal job");
 	registry.main.children.push(agent("abc123", "running"));
 	assert.equal(inputHandler("x"), undefined);
-	editorText = "draft";
+	text = "draft";
 	assert.equal(inputHandler(down), undefined, "a prompt with text keeps Down");
-	editorText = "";
+	text = "";
+	focused = { getText: () => "" };
+	assert.equal(inputHandler(down), undefined, "an empty editor in some other screen keeps Down");
 	focused = { handleInput() {} };
 	assert.equal(inputHandler(down), undefined, "a focused dialog keeps Down");
-	focused = { getText: () => "" };
+	focused = promptEditor;
 	assert.deepEqual(inputHandler(down), { consume: true });
 	await tick();
 	assert.equal(pickers.length, 1);
 	assert.match(pickers[0].render(120).join("\n"), /→ \S abc123 running · task abc123/);
+
+	// A dialog had focus when the session started; the next submitted prompt teaches it the prompt editor.
+	focused = { handleInput() {} };
+	await handlers.get("session_start")({ reason: "resume" }, ctx);
+	focused = promptEditor;
+	assert.equal(inputHandler(down), undefined, "unknown prompt editor: Down is left alone");
+	handlers.get("input")({ type: "input", text: "hi", source: "interactive" }, ctx);
+	assert.deepEqual(inputHandler(down), { consume: true });
 });
 
 test("the agents picker moves with the select keys, and Up on the first agent closes it", () => {

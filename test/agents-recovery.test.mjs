@@ -26,7 +26,8 @@ async function withAgentDir(files, fn) {
 	try { await fn(agentDir, paths); } finally { await rm(agentDir, { recursive: true, force: true }); }
 }
 
-const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+// The resume question waits one timer tick so it can't take focus during startup.
+const settle = async () => { await new Promise((resolve) => setTimeout(resolve, 0)); for (let i = 0; i < 5; i++) await tick(); };
 
 test("quitting interrupts every active agent, including queued and nested ones, without reporting", async () => {
 	const h = harness();

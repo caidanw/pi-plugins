@@ -577,7 +577,8 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		}
 		const interrupted = [...agents.values()].filter((agent) => agent.state === "interrupted");
 		changed();
-		if (interrupted.length) void askToResume(ctx, interrupted);
+		// Next tick, so the question doesn't take focus before other session_start handlers run.
+		if (interrupted.length) setTimeout(() => void askToResume(ctx, interrupted), 0);
 	}
 
 	async function askToResume(ctx: ExtensionContext, interrupted: Agent[]) {

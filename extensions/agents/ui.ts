@@ -219,20 +219,32 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 	});
 
 	// Down on an empty prompt opens the same picker, while this session has agents.
+	// Pi can't say whether the prompt has focus, so remember the prompt editor itself and act only when that
+	// exact object has focus. Dialogs and screens get focus while they are open, so they keep their Down.
+	let tui: { getFocusedComponent(): unknown } | undefined;
+	let prompt: { getText(): string } | undefined;
+	const rememberPrompt = () => {
+		const focused = tui?.getFocusedComponent() as { getText?(): string } | null | undefined;
+		if (typeof focused?.getText === "function") prompt = focused as { getText(): string };
+	};
 	pi.on("session_start", (_event, ctx) => {
+		tui = undefined;
+		prompt = undefined;
 		if (ctx.mode !== "tui") return;
-		let tui: { getFocusedComponent(): unknown } | undefined;
-		// Only widget factories receive the TUI, which knows whether the prompt or a dialog has focus.
+		// Only widget factories receive the TUI, which knows what has focus.
 		ctx.ui.setWidget("agents-focus", (instance) => { tui = instance; return { render: () => [], invalidate() {} }; });
 		ctx.ui.setWidget("agents-focus", undefined);
+		// Pi focuses the prompt before extensions start. Submitting a prompt refreshes it, in case another
+		// extension replaced the editor.
+		rememberPrompt();
 		ctx.ui.onTerminalInput((data) => {
 			if (!matchesKey(data, Key.down) || !registry.main.children.length) return undefined;
-			const focused = tui?.getFocusedComponent() as { getText?(): string } | null | undefined;
-			if (typeof focused?.getText !== "function" || focused.getText() !== "" || ctx.ui.getEditorText() !== "") return undefined;
+			if (!prompt || tui?.getFocusedComponent() !== prompt || prompt.getText() !== "") return undefined;
 			void openAgents(ctx);
 			return { consume: true };
 		});
 	});
+	pi.on("input", (event) => { if (event.source === "interactive") rememberPrompt(); });
 }
 
 export const PICKER_ROWS = 10;
