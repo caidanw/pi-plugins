@@ -265,9 +265,11 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 		// Only widget factories receive the TUI, which knows what has focus.
 		ctx.ui.setWidget("agents-focus", (instance) => { tui = instance; return { render: () => [], invalidate() {} }; });
 		ctx.ui.setWidget("agents-focus", undefined);
-		// Pi focuses the prompt before extensions start. Submitting a prompt refreshes it, in case another
-		// extension replaced the editor.
+		// Pi focuses the prompt before extensions start, but during /reload it hands focus back a moment
+		// later, so look again shortly. Submitting a prompt also refreshes it, in case another extension
+		// replaced the editor.
 		rememberPrompt();
+		for (const delay of [0, 100, 500]) setTimeout(() => { if (!prompt) rememberPrompt(); }, delay).unref?.();
 		ctx.ui.onTerminalInput((data) => {
 			if (!matchesKey(data, Key.down) || !registry.main.children.length) return undefined;
 			if (!prompt || tui?.getFocusedComponent() !== prompt || prompt.getText() !== "") return undefined;
