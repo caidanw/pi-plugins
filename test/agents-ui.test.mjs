@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { agentPicker, callLine, MAX_WIDGET_ROWS, PICKER_ROWS, registerAgentsUi, resultSummary, toolLine, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
+import { agentPicker, callLine, MAX_WIDGET_ROWS, PICKER_ROWS, registerAgentsUi, resultSummary, toolLine, transcript, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
 import { harness, ids, tick } from "./agents-harness.mjs";
 
 const theme = { fg: (_color, text) => text, bg: (_color, text) => text };
@@ -164,4 +164,19 @@ test("the agents picker moves with the select keys, and Up on the first agent cl
 	assert.equal(lines.filter((line) => /agent \d+/.test(line)).length, PICKER_ROWS);
 	assert.ok(lines.some((line) => line.includes("(16/25)")));
 	assert.match(selected(long), /agent 15/);
+});
+
+test("thinking shows like Pi's chat and collapses per run or all at once", () => {
+	const messages = [
+		{ role: "user", content: "Plan it" },
+		{ role: "assistant", content: [{ type: "thinking", thinking: "First idea" }, { type: "thinking", thinking: "Second idea" }, { type: "text", text: "Here is the plan" }, { type: "thinking", thinking: "Check later" }] },
+	];
+	const md = (text, _width, thinking) => [thinking ? `thinking:${text}` : text];
+	const shown = transcript("Plan it", messages, 60, theme, md, { label: "Thinking...", hidden: () => false });
+	assert.deepEqual(shown.lines, ["Task", "Plan it", "", "thinking:First idea\n\nSecond idea", "", "Here is the plan", "", "thinking:Check later", ""]);
+	assert.deepEqual(shown.zones, [{ key: "1:0", start: 3, end: 4 }, { key: "1:1", start: 7, end: 8 }]);
+	const oneHidden = transcript("Plan it", messages, 60, theme, md, { label: "Thinking...", hidden: (key) => key === "1:0" });
+	assert.deepEqual(oneHidden.lines.slice(3, 8), ["Thinking...", "", "Here is the plan", "", "thinking:Check later"]);
+	const plain = transcript("Plan it", messages, 60, theme);
+	assert.ok(plain.lines.includes("First idea"), "without Pi's renderer, thinking still shows as text");
 });

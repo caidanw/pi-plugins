@@ -87,25 +87,48 @@ export function widgetLines(root: Node, at: number, theme: Theme, width: number)
 	return shown.map((line) => truncateToWidth(line, width));
 }
 
-/** The conversation as viewer lines: tool calls on one line, results folded to their first line. */
-export type MarkdownRenderer = (text: string, width: number) => string[];
+const italic = (theme: Theme, text: string) => (theme as Theme & { italic?(text: string): string }).italic?.(text) ?? text;
 
-/** `markdown` renders message text the way Pi's own chat does; without it, text is wrapped as is. */
-export function transcriptLines(task: string, messages: readonly any[], width: number, theme: Theme, markdown?: MarkdownRenderer): string[] {
-	const wrap = (text: string) => wrapTextWithAnsi(text, Math.max(10, width));
-	const prose = (text: string) => markdown ? markdown(text, Math.max(10, width)) : wrap(text);
+/** Renders Markdown the way Pi's chat does; `thinking` uses Pi's thinking style. */
+export type MarkdownRenderer = (text: string, width: number, thinking?: boolean) => string[];
+/** Which thinking runs are collapsed, keyed by `<message index>:<run index>`. */
+export type ThinkingState = { hidden(key: string): boolean; label: string };
+/** A collapsible thinking run and the body lines it covers, end exclusive. */
+export type ThinkingZone = { key: string; start: number; end: number };
+
+/** The conversation as viewer lines: Markdown text, thinking like Pi's chat, tool calls on one line with results folded. */
+export function transcript(task: string, messages: readonly any[], width: number, theme: Theme, markdown?: MarkdownRenderer, thinking?: ThinkingState): { lines: string[]; zones: ThinkingZone[] } {
+	const inner = Math.max(10, width);
+	const prose = (text: string, asThinking = false) => markdown ? markdown(text, inner, asThinking)
+		: wrapTextWithAnsi(asThinking ? theme.fg("thinkingText", text) : text, inner);
 	const textOf = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? content.map((block: any) => block?.type === "text" ? block.text : "").filter(Boolean).join("\n") : "";
 	const lines = [theme.fg("muted", "Task"), ...prose(task), ""];
+	const zones: ThinkingZone[] = [];
 	let skippedTask = false;
-	for (const message of messages) {
+	for (const [index, message] of messages.entries()) {
 		if (message.role === "user") {
 			const text = textOf(message.content);
 			// The first user message is the task, already shown above.
 			if (!skippedTask && text === task) { skippedTask = true; continue; }
 			lines.push(theme.fg("accent", "› You"), ...prose(text), "");
 		} else if (message.role === "assistant") {
-			for (const block of message.content ?? []) {
-				if (block.type === "text" && block.text.trim()) lines.push(...prose(block.text), "");
+			const blocks: any[] = message.content ?? [];
+			let run = 0;
+			for (let i = 0; i < blocks.length; i++) {
+				const block = blocks[i];
+				if (block.type === "thinking") {
+					// Like Pi, consecutive thinking blocks form one run that collapses together.
+					const parts: string[] = [];
+					for (; i < blocks.length && blocks[i].type === "thinking"; i++) if (blocks[i].thinking?.trim()) parts.push(blocks[i].thinking);
+					i--;
+					if (!parts.length) continue;
+					const key = `${index}:${run++}`;
+					const start = lines.length;
+					if (thinking?.hidden(key)) lines.push(italic(theme, theme.fg("thinkingText", thinking.label)));
+					else lines.push(...prose(parts.join("\n\n"), true));
+					zones.push({ key, start, end: lines.length });
+					lines.push("");
+				} else if (block.type === "text" && block.text.trim()) lines.push(...prose(block.text), "");
 				else if (block.type === "toolCall") lines.push(`  ${theme.fg("accent", toolLine(block.name, block.arguments, Math.max(10, width - 2)))}`);
 			}
 			if (message.stopReason === "error" && message.errorMessage) lines.push(theme.fg("error", oneLine(`Error: ${message.errorMessage}`, width)));
@@ -116,7 +139,11 @@ export function transcriptLines(task: string, messages: readonly any[], width: n
 			lines.push(theme.fg("muted", `◆ ${firstLine(textOf(message.content), width - 2)}`), "");
 		}
 	}
-	return lines;
+	return { lines, zones };
+}
+
+export function transcriptLines(task: string, messages: readonly any[], width: number, theme: Theme, markdown?: MarkdownRenderer, thinking?: ThinkingState): string[] {
+	return transcript(task, messages, width, theme, markdown, thinking).lines;
 }
 
 // --- tool and message rendering ----------------------------------------------------------------
@@ -288,20 +315,40 @@ export function agentPicker(
 }
 
 /** Pi's own Markdown rendering and theme, loaded from the running Pi. */
-async function loadMarkdown(): Promise<MarkdownRenderer | undefined> {
+async function loadMarkdown(theme: () => Theme & { italic(text: string): string }): Promise<MarkdownRenderer | undefined> {
 	try {
 		const [{ getMarkdownTheme }, { Markdown }] = await Promise.all([import("@earendil-works/pi-coding-agent"), import("@earendil-works/pi-tui")]);
-		const theme = getMarkdownTheme();
-		return (text, width) => new Markdown(text, 0, 0, theme).render(width);
+		const markdownTheme = getMarkdownTheme();
+		// Pi's chat shows thinking as italic Markdown in the thinking color.
+		const thinkingStyle = { color: (text: string) => theme().fg("thinkingText", text), italic: true };
+		return (text, width, thinking) => [...new Markdown(text, 0, 0, markdownTheme, thinking ? thinkingStyle : undefined).render(width)];
 	} catch { return undefined; }
 }
 
+/** Pi's own setting for showing thinking, so the viewer starts the way your chat does. */
+async function hideThinkingSetting(cwd: string): Promise<boolean> {
+	try {
+		const host = await import("@earendil-works/pi-coding-agent");
+		return host.SettingsManager.create(cwd, host.getAgentDir()).getHideThinkingBlock();
+	} catch { return false; }
+}
+
+const HEADER_LINES = 3;
+
 async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agent) {
-	const markdown = await loadMarkdown();
-	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-		let offset = 0, follow = true, bodyHeight = 10;
+	let currentTheme: Theme & { italic(text: string): string };
+	const markdown = await loadMarkdown(() => currentTheme);
+	let hideThinking = await hideThinkingSetting(ctx.cwd);
+	await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
+		currentTheme = theme as typeof currentTheme;
+		let offset = 0, follow = true, bodyHeight = 10, bodyStart = 0;
 		let fileMessages: any[] | undefined;
-		let cache: { key: string; lines: string[] } | undefined;
+		let cache: { key: string; lines: string[]; zones: ThinkingZone[] } | undefined;
+		// A click on one thinking run overrides the default for that run, like Pi's chat.
+		const overrides = new Map<string, boolean>();
+		let toggles = 0;
+		const thinking: ThinkingState = { label: "Thinking...", hidden: (key) => overrides.get(key) ?? hideThinking };
+		const toggle = (key: string) => { overrides.set(key, !thinking.hidden(key)); toggles++; tui.requestRender(); };
 		const load = () => {
 			if (agent.handle || !agent.path) return;
 			readMessages(agent.path).then((messages) => { fileMessages = messages; cache = undefined; tui.requestRender(); }, () => {});
@@ -315,16 +362,21 @@ async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agen
 				const height = Math.max(10, Math.floor(tui.terminal.rows * 0.85));
 				bodyHeight = height - 4;
 				const messages = agent.handle?.session.messages ?? fileMessages ?? [];
-				const key = `${width}:${messages.length}:${agent.state}`;
-				if (cache?.key !== key) cache = { key, lines: transcriptLines(agent.spec.task, messages, width - 2, theme, markdown).map((line) => ` ${line}`) };
+				const key = `${width}:${messages.length}:${agent.state}:${hideThinking}:${toggles}`;
+				if (cache?.key !== key) {
+					const built = transcript(agent.spec.task, messages, width - 2, theme, markdown, thinking);
+					cache = { key, lines: built.lines.map((line) => ` ${line}`), zones: built.zones };
+				}
 				const body = cache.lines;
 				if (follow) offset = 0;
 				offset = Math.min(offset, Math.max(0, body.length - bodyHeight));
 				const start = Math.max(0, body.length - bodyHeight - offset);
+				bodyStart = start;
 				const visible = body.slice(start, start + bodyHeight);
 				while (visible.length < bodyHeight) visible.push("");
 				const status = `${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state))} ${theme.fg("accent", agent.id)} ${agent.state} · ${agent.spec.model} · ${formatDuration((agent.ended ?? Date.now()) - agent.created)} · ${formatTokens(agent.tokens)} tokens`;
-				const keys = `↑↓ PgUp PgDn scroll · G end${follow ? " (following)" : ""} · x stop · r resume · Esc close`;
+				const thinkingKey = keybindings.getKeys("app.thinking.toggle").join("/") || "click";
+				const keys = `↑↓ PgUp PgDn scroll · G end${follow ? " (following)" : ""} · ${thinkingKey} thinking · x stop · r resume · Esc close`;
 				return [status, theme.fg("dim", agent.path ?? "(no transcript yet)"), theme.fg("dim", "─".repeat(width)), ...visible, theme.fg("dim", keys)]
 					// Padding covers whatever the overlay is drawn over.
 					.map((line) => truncateToWidth(line, width, "…", true));
@@ -337,11 +389,30 @@ async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agen
 				else if (matchesKey(data, Key.pageDown)) offset = Math.max(0, offset - bodyHeight);
 				else if (matchesKey(data, Key.home) || data === "g") offset = Number.MAX_SAFE_INTEGER;
 				else if (matchesKey(data, Key.end) || data === "G") offset = 0;
-				else if (data === "x") void registry.stopFromUser(agent);
+				else if (keybindings.matches(data, "app.thinking.toggle")) {
+					// Same key as Pi's chat: show or hide every thinking run.
+					hideThinking = !hideThinking;
+					overrides.clear();
+					tui.requestRender();
+					return;
+				} else if (data === "x") void registry.stopFromUser(agent);
 				else if (data === "r") registry.resumeFromUser(agent);
 				else return;
 				follow = offset === 0;
 				tui.requestRender();
+			},
+			handleMouse(event: { type: string; button: string; y: number; wheelDelta?: number }) {
+				if (event.type === "wheel" && event.wheelDelta) {
+					offset = Math.max(0, offset - event.wheelDelta);
+					follow = offset === 0;
+					return { handled: true };
+				}
+				if (event.type !== "click" || event.button !== "left") return undefined;
+				const line = bodyStart + event.y - HEADER_LINES;
+				const zone = cache?.zones.find((candidate) => line >= candidate.start && line < candidate.end);
+				if (!zone) return undefined;
+				toggle(zone.key);
+				return { handled: true };
 			},
 			invalidate() { cache = undefined; },
 		};
