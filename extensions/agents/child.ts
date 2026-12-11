@@ -93,6 +93,7 @@ export async function runChild(options: ChildOptions, host?: typeof import("@ear
 		cwd, agentDir: sdk.getAgentDir(), settingsManager, additionalExtensionPaths: extensionPaths(pi),
 		// A fork reuses the parent's prompt, which already contains the context files.
 		noContextFiles: Boolean(options.fork),
+		noSkills: Boolean(spec.noSkills),
 		systemPrompt: options.fork?.systemPrompt.replace(/<tools>[\s\S]*?<\/tools>/g, ""),
 		appendSystemPrompt: [options.agentTools ? `${PREAMBLE}\n${ORCHESTRATOR}` : PREAMBLE],
 		// The main extension (it owns /agents) stays out; a child's own agent tools are registered below.

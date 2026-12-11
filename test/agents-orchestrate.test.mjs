@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import test from "node:test";
 import { orchestrateMessage } from "../extensions/agents/orchestrate.ts";
 import { registerAgentsUi } from "../extensions/agents/ui.ts";
@@ -64,7 +64,7 @@ test("agent_orchestrate starts an orchestrator on the main model with the playbo
 	const result = await h.tools.get("agent_orchestrate").execute("c", { brief: "Build add.js and mul.js in /tmp/calc. Done when node test.js passes." }, undefined, undefined, h.ctx);
 	await tick();
 	const [id] = ids(result);
-	assert.match(text(result), new RegExp(`^Started orchestrator ${id}\\. Tell the user in one line`));
+	assert.match(text(result), new RegExp(`^Started orchestrator ${id}\\. Its contract will be at `));
 	assert.match(text(result), /final report is the only result that wakes you/);
 	const { options } = h.children.get(id);
 	const { spec } = options.start;
@@ -73,6 +73,12 @@ test("agent_orchestrate starts an orchestrator on the main model with the playbo
 	assert.equal(spec.timeout, 0);
 	assert.equal(spec.model, "test/main");
 	assert.equal(spec.thinking, "high");
+	assert.equal(spec.noSkills, true, "a manager doesn't need the skills list");
+	assert.deepEqual(spec.tools, ["read", "bash", "write"], "the orchestrator's tool set, limited to tools that exist (the fake Pi has no web tools yet)");
+	const contract = spec.task.match(/^Write the contract to (\S+)\.$/m)?.[1];
+	assert.match(contract, /^\/tmp\/agents-test\/subagents\/main-1\/contracts\/.+\.md$/, "contracts live beside the transcripts");
+	assert.ok(existsSync(dirname(contract)));
+	assert.match(text(result), new RegExp(`Its contract will be at ${contract.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 	const playbook = spec.task.match(/^Read and follow the playbook at (\S+) first\./)?.[1];
 	assert.ok(playbook && isAbsolute(playbook) && existsSync(playbook), `playbook path ${playbook}`);
 	assert.match(await readFile(playbook, "utf8"), /^# Orchestrator playbook/);
@@ -84,6 +90,7 @@ test("agent_orchestrate starts an orchestrator on the main model with the playbo
 	for (let i = 0; i < 4; i++) await orch.agent_spawn.execute("c", { tasks: Array.from({ length: 10 }, (_, j) => ({ task: `w${i}-${j}` })) }, undefined, undefined, {});
 	assert.match(text(await orch.agent_status.execute("c", {}, undefined, undefined, {})).split("\n").length.toString(), /^40$/, "no run limit by default");
 	assert.equal(h.messages.length, 0, "starting one wakes nobody");
+	await rm("/tmp/agents-test", { recursive: true, force: true });
 });
 
 test("agent_orchestrate passes the main session's overrides through", async () => {

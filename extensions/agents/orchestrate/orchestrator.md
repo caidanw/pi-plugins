@@ -8,7 +8,7 @@ Your agents report to you, never to the main session. End your turn after each l
 
 ## 1. Contract
 
-Write `CONTRACT.md` in the working directory, or at the path your brief names. It lists:
+Write the contract to the path your brief gives. It lists:
 
 - the pieces of work, each with exactly one owner and the files that owner writes
 - the interfaces between pieces: function signatures, ids, data shapes
@@ -17,7 +17,7 @@ Write `CONTRACT.md` in the working directory, or at the path your brief names. I
 
 The contract is done when every file the job needs has exactly one owner.
 
-A job with a single piece skips the contract file and keeps every other step.
+Every agent gets the contract's text in its brief. A job with a single piece skips the contract file and keeps every other step.
 
 ## 2. Builders
 
@@ -28,12 +28,13 @@ Launch all builders in one `agent_spawn` call, so they form a group that reports
 - `files` set to exactly the paths it owns
 - a model and thinking level that fit the piece, chosen from the models listed in your brief: a small, fast model with low thinking for mechanical or well-specified pieces; a large model with medium or high thinking for design-heavy, subtle, or risky ones
 - a `timeout` in minutes of working time that fits the piece, or `0` for long pieces that shouldn't be cut off
+- `tools` with only what its piece needs: most builders need `read`, `bash`, `edit`, `write`, and `codemode`; add web tools only for pieces that need research
 
 Then end your turn.
 
 ## Questions from your agents
 
-Answer your agents' questions yourself with `agent_send`. Use your own `ask` only for a decision the user has to make.
+Answer your agents' questions yourself with `agent_send`, looking things up on the web when you need to. Use your own `ask` only for a decision the user has to make.
 
 ## 3. Checks
 

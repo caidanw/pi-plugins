@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { snapshot } from "./btw/core.ts";
 import { ENABLE_TOOL, isComputerUse } from "./lib/computer-use.ts";
-import { orchestratorBrief, ORCHESTRATE_TOOL, orchestrateGuidance } from "./agents/orchestrate.ts";
+import { ORCHESTRATE_TOOL, orchestrateGuidance, orchestratorBrief, ORCHESTRATOR_TOOLS } from "./agents/orchestrate.ts";
 import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./agents/child.ts";
 import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./agents/store.ts";
 import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./agents/ui.ts";
@@ -638,14 +638,20 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		execute: async (_id, params: { brief: string; cwd?: string; model?: string; thinking?: Thinking; maxRuns?: number; timeout?: number }, _signal, _update, ctx) => {
 			env = { pi, ctx };
 			const models = ctx.modelRegistry.getAvailable().filter((model) => ctx.modelRegistry.hasConfiguredAuth(model));
+			// Contracts live beside the transcripts, so they never clutter the project.
+			const contract = join(await dir(), "contracts", `${new Date().toISOString().replace(/[:.]/g, "-")}.md`);
+			await mkdir(dirname(contract), { recursive: true });
+			const registered = new Set(pi.getAllTools().map((tool) => tool.name));
 			const task: TaskSpec = {
-				task: orchestratorBrief(params.brief, models), spawn: true,
+				task: orchestratorBrief(params.brief, models, contract), spawn: true, noSkills: true,
+				// Web tools register only after web_enable, so ask only for tools that exist now.
+				tools: ORCHESTRATOR_TOOLS.filter((name) => registered.has(name)),
 				maxRuns: params.maxRuns ?? 0, timeout: params.timeout ?? 0,
 				...(params.cwd && { cwd: params.cwd }), ...(params.model && { model: params.model }), ...(params.thinking && { thinking: params.thinking }),
 			};
 			const result = await spawn(main, [task], ctx);
 			const id = result.details.agents[0].id;
-			return { content: [{ type: "text" as const, text: orchestrateGuidance(id) }], details: result.details };
+			return { content: [{ type: "text" as const, text: orchestrateGuidance(id, contract) }], details: result.details };
 		},
 	});
 

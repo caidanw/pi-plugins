@@ -12,6 +12,8 @@ export type EndState = "done" | "failed" | "timeout" | "stopped" | "interrupted"
 export type TaskSpec = {
 	task: string; context?: "fresh" | "fork"; model?: string; thinking?: string; tools?: string[];
 	cwd?: string; timeout?: number; files?: string[]; spawn?: boolean; maxRuns?: number;
+	/** Leave the skills list out of the agent's prompt. Set for orchestrators, which manage rather than write code. */
+	noSkills?: boolean;
 };
 export type StartData = { id: string; parentId?: string; groupId?: string; spec: TaskSpec };
 export type ChildRecord = StartData & {

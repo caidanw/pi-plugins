@@ -183,3 +183,20 @@ test("children never get the agents extension's commands, /orchestrate included"
 		assert.equal(handle.session.extensionRunner.getCommand("agents"), undefined);
 	} finally { await handle.dispose(); }
 }));
+
+test("an agent with noSkills starts without the skills list", { skip: !process.env.PI_BTW_TEST_SDK }, () => withDir(async (cwd) => {
+	const h = await sdkHarness(cwd);
+	await mkdir(join(cwd, "skills/demo-skill"), { recursive: true });
+	await writeFile(join(cwd, "skills/demo-skill/SKILL.md"), "---\nname: demo-skill\ndescription: A demo skill for tests.\n---\nBody\n");
+	const prompts = {};
+	for (const noSkills of [false, true]) {
+		const handle = await runChild({
+			env: h.env, dir: join(cwd, `subagents/${noSkills}`), start: { id: noSkills ? "sk0002" : "sk0001", spec: { task: "x", noSkills } },
+			model: h.model, thinking: "off", cwd, hooks: h.hooks(async () => ""),
+		}, h.host);
+		prompts[noSkills] = handle.session.systemPrompt;
+		await handle.dispose();
+	}
+	assert.match(prompts.false, /demo-skill/);
+	assert.doesNotMatch(prompts.true, /demo-skill/);
+}));
