@@ -268,13 +268,12 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 			return sub === "orchestrate" ? orchestrate(rest.join(" "), ctx) : openAgents(ctx);
 		},
 	});
-	// Another extension may own the name; `/agents orchestrate <goal>` always works.
-	if (!pi.getCommands().some((command) => command.name === "orchestrate")) {
-		pi.registerCommand("orchestrate", {
-			description: "Hand a multi-part job to an orchestrator agent",
-			handler: (args, ctx) => orchestrate(args.trim(), ctx),
-		});
-	}
+	// Pi can't list commands while extensions load, so a name clash can't be checked here.
+	// `/agents orchestrate <goal>` reaches the same handler if another extension owns /orchestrate.
+	pi.registerCommand("orchestrate", {
+		description: "Hand a multi-part job to an orchestrator agent",
+		handler: (args, ctx) => orchestrate(args.trim(), ctx),
+	});
 
 	// Down on an empty prompt opens the same picker, while this session has agents.
 	// Pi can't say whether the prompt has focus, so remember the prompt editor itself and act only when that

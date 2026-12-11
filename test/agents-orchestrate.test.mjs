@@ -8,12 +8,12 @@ import { orchestrateMessage } from "../extensions/agents/orchestrate.ts";
 import { registerAgentsUi } from "../extensions/agents/ui.ts";
 import { harness, ids, text, tick } from "./agents-harness.mjs";
 
-function setup({ taken = false } = {}) {
+function setup() {
 	const commands = new Map(), sent = [], notices = [];
 	const pi = {
 		registerMessageRenderer() {}, on() {},
 		registerCommand: (name, options) => commands.set(name, options),
-		getCommands: () => taken ? [{ name: "orchestrate" }] : [],
+		getCommands: () => { throw new Error("Action methods cannot be called during extension loading."); },
 		sendMessage: (message, options) => sent.push({ message, options }),
 	};
 	const ctx = { mode: "tui", isIdle: () => true, ui: { notify: (...args) => notices.push(args) } };
@@ -43,9 +43,8 @@ test("/orchestrate with no goal shows usage and sends nothing", async () => {
 	assert.match(s.notices[0][0], /^Usage: \/orchestrate <goal>/);
 });
 
-test("if another extension owns /orchestrate, /agents orchestrate <goal> still works", async () => {
-	const s = setup({ taken: true });
-	assert.equal(s.commands.has("orchestrate"), false);
+test("/agents orchestrate <goal> reaches the same handler, for when another extension owns /orchestrate", async () => {
+	const s = setup();
 	await s.commands.get("agents").handler("orchestrate build it", s.ctx);
 	assert.match(s.sent[0].message.content, /Goal: build it/);
 });
@@ -93,4 +92,20 @@ test("agent_orchestrate passes the main session's overrides through", async () =
 	await tick();
 	const { spec } = h.children.get(id).options.start;
 	assert.deepEqual([spec.model, spec.thinking, spec.maxRuns, spec.timeout], ["test/cheap", "low", 5, 240]);
+});
+
+test("the real extension loads in Pi with /agents, /orchestrate, and agent_orchestrate", { skip: !process.env.PI_BTW_TEST_SDK }, async () => {
+	const sdk = await import(process.env.PI_BTW_TEST_SDK);
+	const cwd = await mkdtemp(join(tmpdir(), "agents-load-"));
+	try {
+		const settingsManager = sdk.SettingsManager.create(cwd, cwd);
+		const extension = new URL("../extensions/agents.ts", import.meta.url).pathname;
+		const loader = new sdk.DefaultResourceLoader({ cwd, agentDir: cwd, settingsManager, additionalExtensionPaths: [extension], noContextFiles: true });
+		await loader.reload();
+		const { extensions, errors } = loader.getExtensions();
+		assert.deepEqual(errors, []);
+		const agents = extensions.find((candidate) => candidate.path === extension);
+		assert.ok(agents.commands.has("agents") && agents.commands.has("orchestrate"));
+		assert.ok(agents.tools.has("agent_orchestrate") && agents.tools.has("agent_spawn"));
+	} finally { await rm(cwd, { recursive: true, force: true }); }
 });
