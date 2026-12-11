@@ -165,3 +165,21 @@ export default function(pi) {
 		assert.ok(!existsSync(marker), "the computer-use extension never starts in a child");
 	} finally { await handle.dispose(); }
 }));
+
+test("children never get the agents extension's commands, /orchestrate included", { skip: !process.env.PI_BTW_TEST_SDK }, () => withDir(async (cwd) => {
+	const h = await sdkHarness(cwd);
+	const extension = join(cwd, "agents-like.ts");
+	await writeFile(extension, `export default function(pi) {
+ pi.registerCommand("agents", { description: "Agents", handler: async () => {} });
+ pi.registerCommand("orchestrate", { description: "Orchestrate", handler: async () => {} });
+}`);
+	h.env.pi.getCommands = () => [{ name: "orchestrate", source: "extension", sourceInfo: { path: extension } }];
+	const handle = await runChild({
+		env: h.env, dir: join(cwd, "subagents/main"), start: { id: "or0001", spec: { task: "x" } },
+		model: h.model, thinking: "off", cwd, hooks: h.hooks(async () => ""),
+	}, h.host);
+	try {
+		assert.equal(handle.session.extensionRunner.getCommand("orchestrate"), undefined);
+		assert.equal(handle.session.extensionRunner.getCommand("agents"), undefined);
+	} finally { await handle.dispose(); }
+}));

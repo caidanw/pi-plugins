@@ -94,7 +94,7 @@ test("Down opens the agents picker only when the prompt editor itself has focus 
 	let inputHandler, text = "";
 	const promptEditor = { getText: () => text };
 	let focused = promptEditor;
-	const pi = { registerMessageRenderer() {}, registerCommand() {}, on: (name, handler) => handlers.set(name, handler) };
+	const pi = { registerMessageRenderer() {}, registerCommand() {}, getCommands: () => [], on: (name, handler) => handlers.set(name, handler) };
 	const ctx = {
 		mode: "tui",
 		ui: {

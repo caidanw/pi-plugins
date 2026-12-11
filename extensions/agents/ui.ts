@@ -1,7 +1,8 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Key, matchesKey, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Agent, Node } from "../agents.ts";
 import { ASK, NOTE, RESULT, type ResultDetails } from "./store.ts";
+import { ORCHESTRATE_MESSAGE, ORCHESTRATE_TOOL, orchestrateMessage } from "./orchestrate.ts";
 import { openViewer } from "./viewer.ts";
 
 /** Text formatting shared by tool results, status lines, and the viewer. */
@@ -158,6 +159,7 @@ export function callLine(name: string, args: any): string {
 		}
 		case "agent_send": return `send → ${args?.id ?? "?"}: ${firstLine(args?.message ?? "", 50)}`;
 		case "agent_stop": return `stop ${Array.isArray(args?.ids) ? args.ids.join(", ") : "all"}`;
+		case ORCHESTRATE_TOOL: return `orchestrate · ${firstLine(args?.brief ?? "", 60)}`;
 		default: return `status${args?.id ? ` ${args.id}` : ""}`;
 	}
 }
@@ -203,6 +205,12 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 		box.addChild(new Text(`${theme.fg("warning", "?")} ${theme.fg("accent", details?.id ?? "agent")} asks: ${details?.question ?? message.content}`, 0, 0));
 		return box;
 	});
+	pi.registerMessageRenderer(ORCHESTRATE_MESSAGE, (message, { expanded, outputPad }, theme) => {
+		const goal = (message.details as { goal?: string } | undefined)?.goal ?? "";
+		const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
+		box.addChild(new Text(`${theme.fg("accent", "◆ Orchestrate:")} ${goal}${expanded ? `\n\n${message.content}` : ""}`, 0, 0));
+		return box;
+	});
 	pi.registerMessageRenderer(NOTE, (message, { outputPad }, theme) => new Text(theme.fg("muted", String(message.content)), outputPad, 0));
 
 	// --- status lines above the editor ---
@@ -245,10 +253,28 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 		if (agent) await openViewer(ctx, registry, agent);
 	}
 
+	/** Asks the main session to brief and start an orchestrator. Shown compactly; the model gets the full text. */
+	async function orchestrate(goal: string, ctx: ExtensionCommandContext) {
+		if (!goal) return ctx.ui.notify("Usage: /orchestrate <goal>. Or describe the job in chat and ask me to orchestrate it.", "info");
+		const content = await orchestrateMessage(goal);
+		// Starts a turn when idle; a busy session gets it after its current work, uninterrupted.
+		pi.sendMessage({ customType: ORCHESTRATE_MESSAGE, content, display: true, details: { goal } }, { triggerTurn: true, deliverAs: "followUp" });
+	}
+
 	pi.registerCommand("agents", {
 		description: "Browse this session's agents and open one's conversation",
-		handler: (_args, ctx) => openAgents(ctx),
+		handler: (args, ctx) => {
+			const [sub, ...rest] = args.trim().split(/\s+/);
+			return sub === "orchestrate" ? orchestrate(rest.join(" "), ctx) : openAgents(ctx);
+		},
 	});
+	// Another extension may own the name; `/agents orchestrate <goal>` always works.
+	if (!pi.getCommands().some((command) => command.name === "orchestrate")) {
+		pi.registerCommand("orchestrate", {
+			description: "Hand a multi-part job to an orchestrator agent",
+			handler: (args, ctx) => orchestrate(args.trim(), ctx),
+		});
+	}
 
 	// Down on an empty prompt opens the same picker, while this session has agents.
 	// Pi can't say whether the prompt has focus, so remember the prompt editor itself and act only when that

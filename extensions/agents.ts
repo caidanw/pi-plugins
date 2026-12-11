@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-w
 import { Type } from "typebox";
 import { snapshot } from "./btw/core.ts";
 import { ENABLE_TOOL, isComputerUse } from "./lib/computer-use.ts";
+import { orchestratorBrief, ORCHESTRATE_TOOL, orchestrateGuidance } from "./agents/orchestrate.ts";
 import { type ChildEnv, type ChildHandle, type ChildOptions, runChild } from "./agents/child.ts";
 import { agentsDir, ASK, type ChildRecord, deliveredEnds, type EndState, findInForkHistory, NOTE, readChild, readEntries, readFolder, readMessages, RESULT, type ResultDetails, type SpawnDetails, spawned, STOPPED, type TaskSpec } from "./agents/store.ts";
 import { firstLine, formatDuration, formatTokens, oneLine, registerAgentsUi, renderers, toolLine } from "./agents/ui.ts";
@@ -135,9 +136,10 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		clock.grace.unref?.();
 	}
 
+	/** `maxRuns` of 0 or less means no limit, for long unattended orchestrator runs. */
 	function newNode(agent: Agent, maxRuns: number): Node {
 		return {
-			agent, children: [], runs: 0, maxRuns,
+			agent, children: [], runs: 0, maxRuns: maxRuns > 0 ? maxRuns : Infinity,
 			deliver: (message, wake) => {
 				if (agent.handle) return agent.handle.deliver(message, wake);
 				agent.pending.push(message);
@@ -619,6 +621,33 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	});
 
 	for (const tool of agentTools(main)) pi.registerTool(tool);
+
+	// Only the main session can start an orchestrator; it is the one agent allowed to spawn.
+	pi.registerTool({
+		...renderers(ORCHESTRATE_TOOL),
+		name: ORCHESTRATE_TOOL, label: "Orchestrate",
+		description: "Hand a multi-part job to an orchestrator agent that plans it, runs builder and reviewer agents, checks their work, and reports back once. Use only when the user asks to orchestrate or hand off a job. Write the brief first: the goal, constraints, the definition of done with an acceptance command if one exists, decisions the user has made, and the working directory. The orchestrator runs on your model with no run or time limit unless you set them, and chooses its own agents' models.",
+		parameters: Type.Object({
+			brief: Type.String({ description: "The complete brief for the orchestrator" }),
+			cwd: Type.Optional(Type.String({ description: "Working directory; default: yours" })),
+			model: Type.Optional(Type.String({ description: "provider/model-id for the orchestrator; default: your model" })),
+			thinking: Type.Optional(stringEnum(THINKING, "Orchestrator thinking level; default: yours")),
+			maxRuns: Type.Optional(Type.Number({ minimum: 0, description: "Most launches plus resumes it may make; default 0, no limit" })),
+			timeout: Type.Optional(Type.Number({ minimum: 0, description: "Minutes of its own working time, not counting waiting; default 0, no limit" })),
+		}),
+		execute: async (_id, params: { brief: string; cwd?: string; model?: string; thinking?: Thinking; maxRuns?: number; timeout?: number }, _signal, _update, ctx) => {
+			env = { pi, ctx };
+			const models = ctx.modelRegistry.getAvailable().filter((model) => ctx.modelRegistry.hasConfiguredAuth(model));
+			const task: TaskSpec = {
+				task: orchestratorBrief(params.brief, models), spawn: true,
+				maxRuns: params.maxRuns ?? 0, timeout: params.timeout ?? 0,
+				...(params.cwd && { cwd: params.cwd }), ...(params.model && { model: params.model }), ...(params.thinking && { thinking: params.thinking }),
+			};
+			const result = await spawn(main, [task], ctx);
+			const id = result.details.agents[0].id;
+			return { content: [{ type: "text" as const, text: orchestrateGuidance(id) }], details: result.details };
+		},
+	});
 
 	return {
 		agents, main, listeners,
