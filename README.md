@@ -68,7 +68,7 @@ At most 20 agents run at once; the rest queue. Each agent has 30 minutes of work
 
 A status line above the editor shows active agents. `/agents`, or ↓ on an empty prompt, lists every agent in the session; select one to watch its conversation live, stop it with `x`, or resume it with `r`.
 
-Each agent's conversation is a normal Pi session file in `~/.pi/agent/subagents/<session-id>/`, kept apart from your sessions. Quitting, switching sessions, or a crash interrupts running agents; when you open the session again, Pi asks whether to resume them. Results that never arrived are added to the conversation.
+Each agent's conversation is a normal Pi session file in `~/.pi/agent/subagents/<session-id>/`, kept apart from your sessions. Quitting, switching sessions, or a crash interrupts running agents; when you open the session again, Pi asks whether to resume them. After `/reload` they resume without asking, from their last saved message. Results that never arrived are added to the conversation.
 
 Children load your extensions, skills, and MCP servers, and run with your permissions. Permission prompts from your extensions still appear. Children never get computer use: the `pi-computer-use` extension and its loader stay out of them, and `agent_spawn` rejects its tools.
 

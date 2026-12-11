@@ -558,7 +558,8 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		}
 	}
 
-	async function reconcile(ctx: ExtensionContext) {
+	/** `auto` skips the question, for a deliberate /reload. */
+	async function reconcile(ctx: ExtensionContext, auto = false) {
 		const records = await readFolder(await dir());
 		const mainEntries = ctx.sessionManager.getEntries() as Parameters<typeof spawned>[0];
 		for (const record of records) {
@@ -578,15 +579,16 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		const interrupted = [...agents.values()].filter((agent) => agent.state === "interrupted");
 		changed();
 		// Next tick, so the question doesn't take focus before other session_start handlers run.
-		if (interrupted.length) setTimeout(() => void askToResume(ctx, interrupted), 0);
+		if (interrupted.length) setTimeout(() => void askToResume(ctx, interrupted, auto), 0);
 	}
 
-	async function askToResume(ctx: ExtensionContext, interrupted: Agent[]) {
+	async function askToResume(ctx: ExtensionContext, interrupted: Agent[], auto: boolean) {
 		const asking = interrupted.filter((agent) => agent.openAsk).length;
 		const queued = interrupted.filter((agent) => !agent.path).length;
 		const parts = [[interrupted.length - asking - queued, "running"], [asking, "waiting on a question"], [queued, "queued"]].filter(([count]) => count).map(([count, label]) => `${count} ${label}`);
 		const title = `${interrupted.length} agent${interrupted.length === 1 ? " was" : "s were"} interrupted: ${parts.join(", ")}.`;
-		const choice = ctx.hasUI ? await ctx.ui.select(title, ["Resume all", "Leave stopped"]) : undefined;
+		const choice = auto ? "Resume all" : ctx.hasUI ? await ctx.ui.select(title, ["Resume all", "Leave stopped"]) : undefined;
+		if (auto) ctx.ui.notify(`Resumed ${interrupted.length} agent${interrupted.length === 1 ? "" : "s"} after reload.`, "info");
 		if (choice !== "Resume all") {
 			const ids = main.children.filter((agent) => agent.state === "interrupted").map((agent) => agent.id);
 			if (ids.length) main.deliver({ customType: NOTE, content: `Agents ${ids.join(", ")} were interrupted when Pi stopped and were left stopped. Resume one with agent_send.` }, false);
@@ -611,9 +613,9 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 	}
 
 	pi.on("session_shutdown", async () => { await shutdown(); });
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", async (event, ctx) => {
 		env = { pi, ctx };
-		await reconcile(ctx);
+		await reconcile(ctx, event.reason === "reload");
 	});
 
 	for (const tool of agentTools(main)) pi.registerTool(tool);

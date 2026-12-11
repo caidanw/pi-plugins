@@ -153,3 +153,15 @@ test("after a fork, agent_send finds an agent in the earlier session's folder an
 		await assert.rejects(h.call("agent_send", { id: "zzz999", message: "hi" }), /Unknown agent "zzz999"/);
 	} finally { await rm(agentDir, { recursive: true, force: true }); }
 });
+
+test("after /reload, interrupted agents resume without asking", () => withAgentDir(fixture, async (agentDir, paths) => {
+	let asked = false;
+	const h = harness({ entries: mainEntries, hasUI: true, deps: { agentDir: async () => agentDir }, select: async () => { asked = true; return "Leave stopped"; } });
+	await h.handlers.get("session_start")({ reason: "reload" }, h.ctx);
+	await settle();
+	assert.equal(asked, false);
+	assert.deepEqual(h.started.sort(), ["que01", "run01"]);
+	assert.equal(h.children.get("run01").options.path, paths.run01);
+	assert.ok(h.messages.some(({ message }) => message.customType === "agent-ask"), "the open question goes back to the parent");
+	assert.match(h.notices.at(-1)[0], /Resumed 3 agents after reload/);
+}));
