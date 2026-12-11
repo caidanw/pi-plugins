@@ -197,9 +197,25 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 	registry.listeners.add(refresh);
 
 	// --- /agents picker and viewer ---
+	async function openAgents(ctx: ExtensionContext) {
+		const items: { label: string; agent: Agent }[] = [];
+		const visit = (node: Node, depth: number) => {
+			for (const agent of node.children) {
+				items.push({ label: `${"  ".repeat(depth)}${icon(agent.state)} ${agent.id} ${agent.state} · ${firstLine(agent.spec.task, 60)}`, agent });
+				if (agent.node) visit(agent.node, depth + 1);
+			}
+		};
+		visit(registry.main, 0);
+		if (!items.length) return ctx.ui.notify("No agents in this session", "info");
+		if (ctx.mode !== "tui") return ctx.ui.notify(items.map((item) => item.label).join("\n"), "info");
+		const agent = await ctx.ui.custom<Agent | undefined>((tui, theme, keybindings, done) =>
+			agentPicker(items, tui, theme, keybindings, done));
+		if (agent) await openViewer(ctx, registry, agent);
+	}
+
 	pi.registerCommand("agents", {
 		description: "Browse this session's agents and open one's conversation",
-		handler: (_args, ctx) => openAgents(ctx, registry),
+		handler: (_args, ctx) => openAgents(ctx),
 	});
 
 	// Down on an empty prompt opens the same picker, while this session has agents.
@@ -213,26 +229,46 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 			if (!matchesKey(data, Key.down) || !registry.main.children.length) return undefined;
 			const focused = tui?.getFocusedComponent() as { getText?(): string } | null | undefined;
 			if (typeof focused?.getText !== "function" || focused.getText() !== "" || ctx.ui.getEditorText() !== "") return undefined;
-			void openAgents(ctx, registry);
+			void openAgents(ctx);
 			return { consume: true };
 		});
 	});
 }
 
-async function openAgents(ctx: ExtensionContext, registry: Registry) {
-	const items: { label: string; agent: Agent }[] = [];
-	const visit = (node: Node, depth: number) => {
-		for (const agent of node.children) {
-			items.push({ label: `${"  ".repeat(depth)}${icon(agent.state)} ${agent.id} ${agent.state} · ${firstLine(agent.spec.task, 60)}`, agent });
-			if (agent.node) visit(agent.node, depth + 1);
-		}
+export const PICKER_ROWS = 10;
+type Keybindings = { matches(data: string, id: string): boolean; getKeys(id: string): string[] };
+const KEY_SYMBOLS: Record<string, string> = { up: "↑", down: "↓", left: "←", right: "→", escape: "esc", return: "enter" };
+
+/** The agents list, drawn like Pi's own picker. It owns its selection, so ↑ on the first agent closes it. */
+export function agentPicker(
+	items: readonly { label: string; agent: Agent }[], tui: { requestRender(): void }, theme: Theme, keybindings: Keybindings,
+	done: (agent: Agent | undefined) => void,
+) {
+	let index = 0;
+	// The hint shows the user's own select keys, not the defaults.
+	const keys = (...ids: string[]) => ids.map((id) => keybindings.getKeys(id).map((key) => KEY_SYMBOLS[key] ?? key).join("/")).join("");
+	return {
+		render(width: number): string[] {
+			const start = Math.max(0, Math.min(index - Math.floor(PICKER_ROWS / 2), items.length - PICKER_ROWS));
+			const rows = items.slice(start, start + PICKER_ROWS).map((item, i) =>
+				start + i === index ? theme.fg("accent", `→ ${item.label}`) : `  ${item.label}`);
+			const position = items.length > PICKER_ROWS ? theme.fg("muted", `  (${index + 1}/${items.length})`) : undefined;
+			const hint = `${keys("tui.select.up", "tui.select.down")} navigate · ${keys("tui.select.confirm")} open · ${keys("tui.select.cancel")} or ${keys("tui.select.up")} on the first agent closes`;
+			return [theme.fg("dim", "─".repeat(width)), ` ${theme.fg("accent", "Agents")}`, ...rows.map((row) => ` ${row}`), ...(position ? [position] : []), ` ${theme.fg("dim", hint)}`, theme.fg("dim", "─".repeat(width))]
+				.map((line) => truncateToWidth(line, width));
+		},
+		handleInput(data: string) {
+			if (keybindings.matches(data, "tui.select.up") || data === "k") {
+				if (index === 0) return done(undefined);
+				index--;
+			} else if (keybindings.matches(data, "tui.select.down") || data === "j") index = Math.min(items.length - 1, index + 1);
+			else if (keybindings.matches(data, "tui.select.confirm")) return done(items[index]?.agent);
+			else if (keybindings.matches(data, "tui.select.cancel")) return done(undefined);
+			else return;
+			tui.requestRender();
+		},
+		invalidate() {},
 	};
-	visit(registry.main, 0);
-	if (!items.length) return ctx.ui.notify("No agents in this session", "info");
-	if (ctx.mode !== "tui") return ctx.ui.notify(items.map((item) => item.label).join("\n"), "info");
-	const choice = await ctx.ui.select("Agents", items.map((item) => item.label));
-	const agent = items.find((item) => item.label === choice)?.agent;
-	if (agent) await openViewer(ctx, registry, agent);
 }
 
 async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agent) {

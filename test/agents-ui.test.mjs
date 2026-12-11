@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { callLine, MAX_WIDGET_ROWS, registerAgentsUi, resultSummary, toolLine, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
+import { agentPicker, callLine, MAX_WIDGET_ROWS, PICKER_ROWS, registerAgentsUi, resultSummary, toolLine, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
 import { harness, ids, tick } from "./agents-harness.mjs";
 
 const theme = { fg: (_color, text) => text, bg: (_color, text) => text };
@@ -83,8 +83,12 @@ test("stopping an agent from /agents tells its parent, waking a waiting orchestr
 	assert.deepEqual(h.children.get(solo).runs, ["Continue your task."]);
 });
 
+const KEYS = { "tui.select.up": "\x1b[A", "tui.select.down": "\x1b[B", "tui.select.confirm": "\r", "tui.select.cancel": "\x1b" };
+const NAMES = { "tui.select.up": ["up"], "tui.select.down": ["down"], "tui.select.confirm": ["enter"], "tui.select.cancel": ["escape", "ctrl+c"] };
+const keybindings = { matches: (data, id) => KEYS[id] === data, getKeys: (id) => NAMES[id] };
+
 test("Down on an empty, focused prompt opens the agents picker while the session has agents", async () => {
-	const handlers = new Map(), selects = [];
+	const handlers = new Map(), pickers = [];
 	let inputHandler, focused = { getText: () => "" }, editorText = "";
 	const pi = { registerMessageRenderer() {}, registerCommand() {}, on: (name, handler) => handlers.set(name, handler) };
 	const ctx = {
@@ -93,7 +97,7 @@ test("Down on an empty, focused prompt opens the agents picker while the session
 			setWidget: (_key, factory) => { if (typeof factory === "function") factory({ getFocusedComponent: () => focused }, theme); },
 			onTerminalInput: (handler) => { inputHandler = handler; return () => {}; },
 			getEditorText: () => editorText,
-			select: async (title, items) => { selects.push([title, items]); return undefined; },
+			custom: (factory) => new Promise((resolve) => pickers.push(factory({ requestRender() {} }, theme, keybindings, resolve))),
 			notify() {},
 		},
 	};
@@ -112,6 +116,38 @@ test("Down on an empty, focused prompt opens the agents picker while the session
 	focused = { getText: () => "" };
 	assert.deepEqual(inputHandler(down), { consume: true });
 	await tick();
-	assert.equal(selects.length, 1);
-	assert.match(selects[0][1][0], /abc123 running · task abc123/);
+	assert.equal(pickers.length, 1);
+	assert.match(pickers[0].render(120).join("\n"), /→ \S abc123 running · task abc123/);
+});
+
+test("the agents picker moves with the select keys, and Up on the first agent closes it", () => {
+	const items = ["a1", "a2", "a3"].map((id) => ({ label: `${id} running · task ${id}`, agent: agent(id, "running") }));
+	const results = [];
+	const open = () => agentPicker(items, { requestRender() {} }, theme, keybindings, (value) => results.push(value));
+	const selected = (picker) => picker.render(120).find((line) => line.includes("→"));
+	const picker = open();
+	assert.match(picker.render(120).join("\n"), /Agents[\s\S]*↑↓ navigate · enter open · esc\/ctrl\+c or ↑ on the first agent closes/);
+	picker.handleInput("\x1b[B");
+	picker.handleInput("j");
+	picker.handleInput("j");
+	assert.match(selected(picker), /a3/, "the selection stops at the last agent");
+	picker.handleInput("\x1b[A");
+	picker.handleInput("k");
+	assert.match(selected(picker), /a1/);
+	assert.deepEqual(results, []);
+	picker.handleInput("\x1b[A");
+	assert.deepEqual(results, [undefined], "Up on the first agent closes the picker");
+	const second = open();
+	second.handleInput("\x1b[B");
+	second.handleInput("\r");
+	assert.equal(results[1].id, "a2");
+	open().handleInput("\x1b");
+	assert.deepEqual(results.slice(2), [undefined]);
+	const many = Array.from({ length: 25 }, (_, i) => ({ label: `agent ${i}`, agent: agent(`b${i}`, "done") }));
+	const long = agentPicker(many, { requestRender() {} }, theme, keybindings, () => {});
+	for (let i = 0; i < 15; i++) long.handleInput("\x1b[B");
+	const lines = long.render(120);
+	assert.equal(lines.filter((line) => /agent \d+/.test(line)).length, PICKER_ROWS);
+	assert.ok(lines.some((line) => line.includes("(16/25)")));
+	assert.match(selected(long), /agent 15/);
 });
