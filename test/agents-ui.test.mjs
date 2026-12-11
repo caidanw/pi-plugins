@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { callLine, MAX_WIDGET_ROWS, resultSummary, toolLine, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
+import { callLine, MAX_WIDGET_ROWS, registerAgentsUi, resultSummary, toolLine, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
 import { harness, ids, tick } from "./agents-harness.mjs";
 
 const theme = { fg: (_color, text) => text, bg: (_color, text) => text };
@@ -81,4 +81,37 @@ test("stopping an agent from /agents tells its parent, waking a waiting orchestr
 	h.api.resumeFromUser(h.api.agents.get(solo));
 	await tick();
 	assert.deepEqual(h.children.get(solo).runs, ["Continue your task."]);
+});
+
+test("Down on an empty, focused prompt opens the agents picker while the session has agents", async () => {
+	const handlers = new Map(), selects = [];
+	let inputHandler, focused = { getText: () => "" }, editorText = "";
+	const pi = { registerMessageRenderer() {}, registerCommand() {}, on: (name, handler) => handlers.set(name, handler) };
+	const ctx = {
+		mode: "tui",
+		ui: {
+			setWidget: (_key, factory) => { if (typeof factory === "function") factory({ getFocusedComponent: () => focused }, theme); },
+			onTerminalInput: (handler) => { inputHandler = handler; return () => {}; },
+			getEditorText: () => editorText,
+			select: async (title, items) => { selects.push([title, items]); return undefined; },
+			notify() {},
+		},
+	};
+	const registry = { main: { children: [] }, agents: new Map(), listeners: new Set(), context: () => ctx, stopFromUser() {}, resumeFromUser() {} };
+	registerAgentsUi(pi, registry);
+	await handlers.get("session_start")({ reason: "startup" }, ctx);
+	const down = "\x1b[B";
+	assert.equal(inputHandler(down), undefined, "no agents: Down keeps its normal job");
+	registry.main.children.push(agent("abc123", "running"));
+	assert.equal(inputHandler("x"), undefined);
+	editorText = "draft";
+	assert.equal(inputHandler(down), undefined, "a prompt with text keeps Down");
+	editorText = "";
+	focused = { handleInput() {} };
+	assert.equal(inputHandler(down), undefined, "a focused dialog keeps Down");
+	focused = { getText: () => "" };
+	assert.deepEqual(inputHandler(down), { consume: true });
+	await tick();
+	assert.equal(selects.length, 1);
+	assert.match(selects[0][1][0], /abc123 running · task abc123/);
 });

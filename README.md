@@ -66,7 +66,7 @@ At most 20 agents run at once; the rest queue. Each agent has 30 minutes of work
 
 `files` limits which files or folders an agent may change with `edit` and `write`. It does not restrict `bash`.
 
-A status line above the editor shows active agents. `/agents` lists every agent in the session; select one to watch its conversation live, stop it with `x`, or resume it with `r`.
+A status line above the editor shows active agents. `/agents`, or ↓ on an empty prompt, lists every agent in the session; select one to watch its conversation live, stop it with `x`, or resume it with `r`.
 
 Each agent's conversation is a normal Pi session file in `~/.pi/agent/subagents/<session-id>/`, kept apart from your sessions. Quitting, switching sessions, or a crash interrupts running agents; when you open the session again, Pi asks whether to resume them. Results that never arrived are added to the conversation.
 

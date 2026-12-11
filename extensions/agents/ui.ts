@@ -199,22 +199,40 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 	// --- /agents picker and viewer ---
 	pi.registerCommand("agents", {
 		description: "Browse this session's agents and open one's conversation",
-		handler: async (_args, ctx) => {
-			const items: { label: string; agent: Agent }[] = [];
-			const visit = (node: Node, depth: number) => {
-				for (const agent of node.children) {
-					items.push({ label: `${"  ".repeat(depth)}${icon(agent.state)} ${agent.id} ${agent.state} · ${firstLine(agent.spec.task, 60)}`, agent });
-					if (agent.node) visit(agent.node, depth + 1);
-				}
-			};
-			visit(registry.main, 0);
-			if (!items.length) return ctx.ui.notify("No agents in this session", "info");
-			if (ctx.mode !== "tui") return ctx.ui.notify(items.map((item) => item.label).join("\n"), "info");
-			const choice = await ctx.ui.select("Agents", items.map((item) => item.label));
-			const agent = items.find((item) => item.label === choice)?.agent;
-			if (agent) await openViewer(ctx, registry, agent);
-		},
+		handler: (_args, ctx) => openAgents(ctx, registry),
 	});
+
+	// Down on an empty prompt opens the same picker, while this session has agents.
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		let tui: { getFocusedComponent(): unknown } | undefined;
+		// Only widget factories receive the TUI, which knows whether the prompt or a dialog has focus.
+		ctx.ui.setWidget("agents-focus", (instance) => { tui = instance; return { render: () => [], invalidate() {} }; });
+		ctx.ui.setWidget("agents-focus", undefined);
+		ctx.ui.onTerminalInput((data) => {
+			if (!matchesKey(data, Key.down) || !registry.main.children.length) return undefined;
+			const focused = tui?.getFocusedComponent() as { getText?(): string } | null | undefined;
+			if (typeof focused?.getText !== "function" || focused.getText() !== "" || ctx.ui.getEditorText() !== "") return undefined;
+			void openAgents(ctx, registry);
+			return { consume: true };
+		});
+	});
+}
+
+async function openAgents(ctx: ExtensionContext, registry: Registry) {
+	const items: { label: string; agent: Agent }[] = [];
+	const visit = (node: Node, depth: number) => {
+		for (const agent of node.children) {
+			items.push({ label: `${"  ".repeat(depth)}${icon(agent.state)} ${agent.id} ${agent.state} · ${firstLine(agent.spec.task, 60)}`, agent });
+			if (agent.node) visit(agent.node, depth + 1);
+		}
+	};
+	visit(registry.main, 0);
+	if (!items.length) return ctx.ui.notify("No agents in this session", "info");
+	if (ctx.mode !== "tui") return ctx.ui.notify(items.map((item) => item.label).join("\n"), "info");
+	const choice = await ctx.ui.select("Agents", items.map((item) => item.label));
+	const agent = items.find((item) => item.label === choice)?.agent;
+	if (agent) await openViewer(ctx, registry, agent);
 }
 
 async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agent) {
