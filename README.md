@@ -58,6 +58,20 @@ A child can ask its parent a question with `ask` and waits for the answer. Resul
 
 The main session can let an agent start its own agents with `spawn: true`, for example an orchestrator that briefs workers and reviewers. Its agents report to it, not to you, and it reports only once all of them have finished. Its agents cannot spawn further. `maxRuns` (default 30) caps how many launches and resumes it can make.
 
+#### Orchestrating a job
+
+`/orchestrate <goal>` hands a multi-part job to an orchestrator agent, so you can walk away while it runs:
+
+```text
+/orchestrate build a tiny Node calculator (add.js, mul.js) in /tmp/calc, done when node test.js passes
+```
+
+The main agent asks you first only if the goal is unclear, writes a brief, and starts the orchestrator with `agent_orchestrate`. You can also skip the command: work out the goal with the main agent in chat, then ask it to orchestrate the job, and it calls the same tool.
+
+The orchestrator follows a playbook that ships with the extension: it writes a contract that gives every file one owner, launches builders as one group, checks their work, launches read-only reviewers, sends fixes back for up to two rounds, and reports in a fixed format. It picks each agent's model and thinking level from the models you're logged in to. It runs on the main agent's model with no run or time limit unless the main agent sets them.
+
+The orchestrator's final report is the only thing that wakes the main session, apart from a question it can't answer itself. The main agent then runs the report's check and summarizes the result. Builders are limited to their own files with `files`, but `files` doesn't restrict `bash`, so a builder could still change other files through the shell.
+
 At most 20 agents run at once; the rest queue. Each agent has 30 minutes of working time by default, not counting time spent queued, waiting for an answer, or waiting on its own agents. When time runs out it is told to wrap up, and stopped 2 minutes later. Change the default in `~/.pi/agent/settings.json`; `0` means no limit:
 
 ```json
