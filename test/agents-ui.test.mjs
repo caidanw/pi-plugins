@@ -42,15 +42,17 @@ test("the viewer shows the conversation with one-line tool calls and folded resu
 		{ role: "user", content: "Also add a test" },
 	], 60, theme);
 	assert.deepEqual(lines, [
-		"Task: Fix the login bug", "",
+		"Task", "Fix the login bug", "",
 		"Looking at the auth code.", "",
 		"  read src/login.ts",
 		"    → export function login() {",
 		"  $ npm test",
 		"    → 1 failing",
 		"◆ Agent abc123 done", "",
-		"› Also add a test", "",
+		"› You", "Also add a test", "",
 	]);
+	const marked = transcriptLines("**Bold** task", [{ role: "assistant", content: [{ type: "text", text: "# Heading" }] }], 60, theme, (text) => [`md:${text}`]);
+	assert.deepEqual(marked, ["Task", "md:**Bold** task", "", "md:# Heading", ""]);
 });
 
 test("tool calls and results render on one line", () => {

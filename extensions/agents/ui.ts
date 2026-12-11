@@ -88,20 +88,24 @@ export function widgetLines(root: Node, at: number, theme: Theme, width: number)
 }
 
 /** The conversation as viewer lines: tool calls on one line, results folded to their first line. */
-export function transcriptLines(task: string, messages: readonly any[], width: number, theme: Theme): string[] {
+export type MarkdownRenderer = (text: string, width: number) => string[];
+
+/** `markdown` renders message text the way Pi's own chat does; without it, text is wrapped as is. */
+export function transcriptLines(task: string, messages: readonly any[], width: number, theme: Theme, markdown?: MarkdownRenderer): string[] {
 	const wrap = (text: string) => wrapTextWithAnsi(text, Math.max(10, width));
+	const prose = (text: string) => markdown ? markdown(text, Math.max(10, width)) : wrap(text);
 	const textOf = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? content.map((block: any) => block?.type === "text" ? block.text : "").filter(Boolean).join("\n") : "";
-	const lines = [...wrap(`${theme.fg("muted", "Task:")} ${task}`), ""];
+	const lines = [theme.fg("muted", "Task"), ...prose(task), ""];
 	let skippedTask = false;
 	for (const message of messages) {
 		if (message.role === "user") {
 			const text = textOf(message.content);
 			// The first user message is the task, already shown above.
 			if (!skippedTask && text === task) { skippedTask = true; continue; }
-			lines.push(...wrap(`${theme.fg("accent", "›")} ${text}`), "");
+			lines.push(theme.fg("accent", "› You"), ...prose(text), "");
 		} else if (message.role === "assistant") {
 			for (const block of message.content ?? []) {
-				if (block.type === "text" && block.text.trim()) lines.push(...wrap(block.text), "");
+				if (block.type === "text" && block.text.trim()) lines.push(...prose(block.text), "");
 				else if (block.type === "toolCall") lines.push(`  ${theme.fg("accent", toolLine(block.name, block.arguments, Math.max(10, width - 2)))}`);
 			}
 			if (message.stopReason === "error" && message.errorMessage) lines.push(theme.fg("error", oneLine(`Error: ${message.errorMessage}`, width)));
@@ -283,7 +287,17 @@ export function agentPicker(
 	};
 }
 
+/** Pi's own Markdown rendering and theme, loaded from the running Pi. */
+async function loadMarkdown(): Promise<MarkdownRenderer | undefined> {
+	try {
+		const [{ getMarkdownTheme }, { Markdown }] = await Promise.all([import("@earendil-works/pi-coding-agent"), import("@earendil-works/pi-tui")]);
+		const theme = getMarkdownTheme();
+		return (text, width) => new Markdown(text, 0, 0, theme).render(width);
+	} catch { return undefined; }
+}
+
 async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agent) {
+	const markdown = await loadMarkdown();
 	await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
 		let offset = 0, follow = true, bodyHeight = 10;
 		let fileMessages: any[] | undefined;
@@ -302,7 +316,7 @@ async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agen
 				bodyHeight = height - 4;
 				const messages = agent.handle?.session.messages ?? fileMessages ?? [];
 				const key = `${width}:${messages.length}:${agent.state}`;
-				if (cache?.key !== key) cache = { key, lines: transcriptLines(agent.spec.task, messages, width - 2, theme).map((line) => ` ${line}`) };
+				if (cache?.key !== key) cache = { key, lines: transcriptLines(agent.spec.task, messages, width - 2, theme, markdown).map((line) => ` ${line}`) };
 				const body = cache.lines;
 				if (follow) offset = 0;
 				offset = Math.min(offset, Math.max(0, body.length - bodyHeight));
