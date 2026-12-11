@@ -1,9 +1,10 @@
 /** The conversation viewer: one agent's run, drawn with the same components as Pi's own chat. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, truncateToWidth } from "@earendil-works/pi-tui";
+import { homedir } from "node:os";
+import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Agent } from "../agents.ts";
 import { readMessages } from "./store.ts";
-import { COLORS, firstLine, formatDuration, formatTokens, icon, type Registry, type Theme, type ThinkingState, type ThinkingZone, toolLine, transcript } from "./ui.ts";
+import { COLORS, firstLine, formatDuration, formatTokens, icon, oneLine, type Registry, type Theme, type ThinkingState, type ThinkingZone, toolLine, transcript } from "./ui.ts";
 
 type Component = { render(width: number): readonly string[]; invalidate(): void; handleMouse?(event: any): any };
 type Keybindings = { matches(data: string, id: string): boolean; getKeys(id: string): string[] };
@@ -23,7 +24,51 @@ async function loadChatParts(cwd: string) {
 	} catch { return undefined; }
 }
 
-const HEADER_LINES = 3;
+const HEADER_LINES = 4;
+
+/** Seconds of working time left, or undefined when the agent has no limit or isn't counting. */
+function timeLeft(agent: Agent, at: number): number | undefined {
+	const clock = agent.clock;
+	if (!clock?.limit || !["running", "asking", "waiting", "queued"].includes(agent.state)) return undefined;
+	const used = clock.used + (clock.timer && clock.since !== undefined ? at - clock.since : 0);
+	return Math.max(0, clock.limit - used);
+}
+
+/**
+ * A tinted band that says this is a subagent, what it's doing now, and its budget:
+ *   ◆ SUBAGENT  bb3806  ✓ done                          from main · group 3f2a1c
+ *   Run the demo steps in order…
+ *   now: $ sleep 20  ·  haiku-4-5 · thinking low · 42s · 103k tokens · $0.04 · ~/demo · writes notes.txt
+ */
+export function headerLines(agent: Agent, width: number, theme: Theme & { bold?(text: string): string }, at = Date.now()): string[] {
+	const bold = (text: string) => theme.bold?.(text) ?? text;
+	const band = (left: string, right = "") => {
+		const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
+		const line = truncateToWidth(` ${left}${" ".repeat(gap)}${right} `, width, "…", true);
+		return theme.bg("customMessageBg", line);
+	};
+	const state = `${theme.fg(COLORS[agent.state] ?? "dim", `${icon(agent.state, at)} ${agent.state}`)}`;
+	const parent = agent.parent.agent ? `from ${agent.parent.agent.id}` : "from main";
+	const origin = theme.fg("dim", [parent, agent.groupId && `group ${agent.groupId}`].filter(Boolean).join(" · "));
+	const now = agent.state === "running" ? `now: ${agent.activity || "starting"}`
+		: agent.state === "asking" ? `asks: "${oneLine(agent.question?.text ?? agent.openAsk ?? "", 60)}"`
+		: agent.state === "waiting" ? `waiting on ${agent.node?.children.filter((child) => ["queued", "running", "asking", "waiting"].includes(child.state)).length ?? 0} agents`
+		: agent.error ? `error: ${oneLine(agent.error, 60)}` : undefined;
+	const left = timeLeft(agent, at);
+	const cwd = agent.spec.cwd.startsWith(homedir()) ? `~${agent.spec.cwd.slice(homedir().length)}` : agent.spec.cwd;
+	const facts = [
+		agent.spec.model.split("/").pop(), `thinking ${agent.spec.thinking}`, formatDuration((agent.ended ?? at) - agent.created),
+		`${formatTokens(agent.tokens)} tokens`, agent.cost ? `$${agent.cost.toFixed(2)}` : undefined, cwd,
+		agent.spec.files?.length ? `writes ${agent.spec.files.join(", ")}` : undefined,
+		left !== undefined ? `${formatDuration(left)} left` : undefined,
+	].filter(Boolean).join(" · ");
+	return [
+		band(`${theme.fg("accent", bold("◆ SUBAGENT"))}  ${theme.fg("accent", agent.id)}  ${state}`, origin),
+		band(bold(firstLine(agent.spec.task, Math.max(20, width - 4)))),
+		band(theme.fg("muted", [now, facts].filter(Boolean).join("  ·  "))),
+		"",
+	];
+}
 const COLLAPSED_OUTPUT_LINES = 5;
 
 /**
@@ -122,7 +167,10 @@ export async function openViewer(ctx: ExtensionContext, registry: Registry, agen
 		const listener = () => { fallback = undefined; load(); tui.requestRender(); };
 		registry.listeners.add(listener);
 		load();
-		const close = () => { registry.listeners.delete(listener); done(); };
+		// Keep the spinner, elapsed time and time left moving while the agent works.
+		const ticker = setInterval(() => { if (["running", "asking", "waiting"].includes(agent.state)) tui.requestRender(); }, 1000);
+		ticker.unref?.();
+		const close = () => { clearInterval(ticker); registry.listeners.delete(listener); done(); };
 		const messages = () => agent.handle?.session.messages ?? fileMessages ?? [];
 
 		function bodyLines(width: number): string[] {
@@ -137,7 +185,8 @@ export async function openViewer(ctx: ExtensionContext, registry: Registry, agen
 		return {
 			render(width: number): string[] {
 				lastWidth = width;
-				const height = Math.max(10, tui.terminal.rows - 2);
+				// Fill the whole screen so nothing underneath shows through.
+				const height = Math.max(10, tui.terminal.rows);
 				bodyHeight = height - HEADER_LINES - 1;
 				const lines = bodyLines(width);
 				if (follow) offset = 0;
@@ -146,12 +195,10 @@ export async function openViewer(ctx: ExtensionContext, registry: Registry, agen
 				bodyStart = start;
 				const visible = lines.slice(start, start + bodyHeight);
 				while (visible.length < bodyHeight) visible.push("");
-				const status = `${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state))} ${theme.fg("accent", agent.id)} ${agent.state} · ${agent.spec.model} · ${formatDuration((agent.ended ?? Date.now()) - agent.created)} · ${formatTokens(agent.tokens)} tokens · ${firstLine(agent.spec.task, 60)}`;
 				const key = (id: string, fallbackKey: string) => keybindings.getKeys(id).join("/") || fallbackKey;
 				const hint = `↑↓ PgUp PgDn scroll · G end${follow ? " (following)" : ""} · ${key("app.thinking.toggle", "ctrl+t")} thinking · ${key("app.tools.expand", "ctrl+o")} tool output · x stop · r resume · Esc close`;
-				return [status, theme.fg("dim", agent.path ?? "(no transcript yet)"), theme.fg("dim", "─".repeat(width)), ...visible, theme.fg("dim", hint)]
-					// Padding covers whatever the overlay is drawn over.
-					.map((line) => truncateToWidth(line, width, "…", true));
+				// Padding covers whatever the overlay is drawn over.
+				return [...headerLines(agent, width, theme), ...visible, theme.fg("dim", ` ${hint}`)].map((line) => truncateToWidth(line, width, "…", true));
 			},
 			handleInput(data: string) {
 				if (matchesKey(data, Key.escape) || data === "q") return close();

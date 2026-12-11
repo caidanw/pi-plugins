@@ -180,3 +180,24 @@ test("thinking shows like Pi's chat and collapses per run or all at once", () =>
 	const plain = transcript("Plan it", messages, 60, theme);
 	assert.ok(plain.lines.includes("First idea"), "without Pi's renderer, thinking still shows as text");
 });
+
+test("the viewer header says it's a subagent and shows what it's doing and its budget", async () => {
+	const { headerLines } = await import("../extensions/agents/viewer.ts");
+	const { homedir } = await import("node:os");
+	const parent = { agent: { id: "orch01" } };
+	const running = {
+		...agent("bb3806", "running", { activity: "$ sleep 20", tokens: 103_000, cost: 0.0412, created: 0 }),
+		spec: { task: "Run the demo steps in order\nthen summarize", model: "anthropic/claude-haiku-4-5", thinking: "low", cwd: `${homedir()}/demo`, files: ["notes.txt"] },
+		parent, groupId: "3f2a1c", clock: { limit: 600_000, used: 60_000, since: 0, timer: {} },
+	};
+	const lines = headerLines(running, 160, theme, 42_000);
+	assert.match(lines[0], /◆ SUBAGENT {2}bb3806 {2}\S running\s+from orch01 · group 3f2a1c $/);
+	assert.match(lines[1], /^ Run the demo steps in order\s+$/);
+	assert.match(lines[2], /now: \$ sleep 20 {2}· {2}claude-haiku-4-5 · thinking low · 42s · 103k tokens · \$0\.04 · ~\/demo · writes notes\.txt · 8m18s left/);
+	assert.equal(lines.length, 4);
+	assert.ok(lines.slice(0, 3).every((line) => line.length === 160), "the band spans the full width");
+	const done = { ...running, state: "done", ended: 42_000, parent: { children: [] }, groupId: undefined };
+	const doneLines = headerLines(done, 120, theme, 99_000);
+	assert.match(doneLines[0], /from main $/);
+	assert.doesNotMatch(doneLines[2], /now:|left/);
+});
