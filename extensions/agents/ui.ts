@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Key, matchesKey, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Agent, Node } from "../agents.ts";
-import { ASK, NOTE, readMessages, RESULT, type ResultDetails } from "./store.ts";
+import { ASK, NOTE, RESULT, type ResultDetails } from "./store.ts";
+import { openViewer } from "./viewer.ts";
 
 /** Text formatting shared by tool results, status lines, and the viewer. */
 
@@ -46,10 +47,10 @@ export function toolLine(name: string, args: unknown, max = 60): string {
 
 // --- shared styling ----------------------------------------------------------------------------
 
-type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
+export type Theme = { fg(color: string, text: string): string; bg(color: string, text: string): string };
 const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 const ICONS: Record<string, string> = { queued: "◦", asking: "?", waiting: "◷", done: "✓", failed: "✗", timeout: "⏱", stopped: "■", interrupted: "‖" };
-const COLORS: Record<string, string> = { running: "accent", asking: "warning", waiting: "muted", queued: "dim", done: "success", failed: "error", timeout: "warning", stopped: "muted", interrupted: "warning" };
+export const COLORS: Record<string, string> = { running: "accent", asking: "warning", waiting: "muted", queued: "dim", done: "success", failed: "error", timeout: "warning", stopped: "muted", interrupted: "warning" };
 const ACTIVE = new Set(["queued", "running", "asking", "waiting"]);
 export const LINGER_MS = 4000;
 export const MAX_WIDGET_ROWS = 6;
@@ -180,7 +181,7 @@ export function resultSummary(details: ResultDetails | undefined, theme: Theme):
 	return [`${agents.length} agents finished (${[...counts].map(([state, count]) => `${count} ${ICONS[state] ?? state}`).join(", ")})`, ...rows.map((row) => `  ${row}`)];
 }
 
-type Registry = {
+export type Registry = {
 	main: Node;
 	agents: Map<string, Agent>;
 	listeners: Set<() => void>;
@@ -314,109 +315,4 @@ export function agentPicker(
 		},
 		invalidate() {},
 	};
-}
-
-/** Pi's own Markdown rendering and theme, loaded from the running Pi. */
-async function loadMarkdown(theme: () => Theme & { italic(text: string): string }): Promise<MarkdownRenderer | undefined> {
-	try {
-		const [{ getMarkdownTheme }, { Markdown }] = await Promise.all([import("@earendil-works/pi-coding-agent"), import("@earendil-works/pi-tui")]);
-		const markdownTheme = getMarkdownTheme();
-		// Pi's chat shows thinking as italic Markdown in the thinking color.
-		const thinkingStyle = { color: (text: string) => theme().fg("thinkingText", text), italic: true };
-		return (text, width, thinking) => [...new Markdown(text, 0, 0, markdownTheme, thinking ? thinkingStyle : undefined).render(width)];
-	} catch { return undefined; }
-}
-
-/** Pi's own setting for showing thinking, so the viewer starts the way your chat does. */
-async function hideThinkingSetting(cwd: string): Promise<boolean> {
-	try {
-		const host = await import("@earendil-works/pi-coding-agent");
-		return host.SettingsManager.create(cwd, host.getAgentDir()).getHideThinkingBlock();
-	} catch { return false; }
-}
-
-const HEADER_LINES = 3;
-
-async function openViewer(ctx: ExtensionContext, registry: Registry, agent: Agent) {
-	let currentTheme: Theme & { italic(text: string): string };
-	const markdown = await loadMarkdown(() => currentTheme);
-	let hideThinking = await hideThinkingSetting(ctx.cwd);
-	await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
-		currentTheme = theme as typeof currentTheme;
-		let offset = 0, follow = true, bodyHeight = 10, bodyStart = 0;
-		let fileMessages: any[] | undefined;
-		let cache: { key: string; lines: string[]; zones: ThinkingZone[] } | undefined;
-		// A click on one thinking run overrides the default for that run, like Pi's chat.
-		const overrides = new Map<string, boolean>();
-		let toggles = 0;
-		const thinking: ThinkingState = { label: "Thinking...", hidden: (key) => overrides.get(key) ?? hideThinking };
-		const toggle = (key: string) => { overrides.set(key, !thinking.hidden(key)); toggles++; tui.requestRender(); };
-		const load = () => {
-			if (agent.handle || !agent.path) return;
-			readMessages(agent.path).then((messages) => { fileMessages = messages; cache = undefined; tui.requestRender(); }, () => {});
-		};
-		const listener = () => { cache = undefined; load(); tui.requestRender(); };
-		registry.listeners.add(listener);
-		load();
-		const close = () => { registry.listeners.delete(listener); done(); };
-		return {
-			render(width: number): string[] {
-				const height = Math.max(10, Math.floor(tui.terminal.rows * 0.85));
-				bodyHeight = height - 4;
-				const messages = agent.handle?.session.messages ?? fileMessages ?? [];
-				const key = `${width}:${messages.length}:${agent.state}:${hideThinking}:${toggles}`;
-				if (cache?.key !== key) {
-					const built = transcript(agent.spec.task, messages, width - 2, theme, markdown, thinking);
-					cache = { key, lines: built.lines.map((line) => ` ${line}`), zones: built.zones };
-				}
-				const body = cache.lines;
-				if (follow) offset = 0;
-				offset = Math.min(offset, Math.max(0, body.length - bodyHeight));
-				const start = Math.max(0, body.length - bodyHeight - offset);
-				bodyStart = start;
-				const visible = body.slice(start, start + bodyHeight);
-				while (visible.length < bodyHeight) visible.push("");
-				const status = `${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state))} ${theme.fg("accent", agent.id)} ${agent.state} · ${agent.spec.model} · ${formatDuration((agent.ended ?? Date.now()) - agent.created)} · ${formatTokens(agent.tokens)} tokens`;
-				const thinkingKey = keybindings.getKeys("app.thinking.toggle").join("/") || "click";
-				const keys = `↑↓ PgUp PgDn scroll · G end${follow ? " (following)" : ""} · ${thinkingKey} thinking · x stop · r resume · Esc close`;
-				return [status, theme.fg("dim", agent.path ?? "(no transcript yet)"), theme.fg("dim", "─".repeat(width)), ...visible, theme.fg("dim", keys)]
-					// Padding covers whatever the overlay is drawn over.
-					.map((line) => truncateToWidth(line, width, "…", true));
-			},
-			handleInput(data: string) {
-				if (matchesKey(data, Key.escape) || data === "q") return close();
-				if (matchesKey(data, Key.up) || data === "k") offset++;
-				else if (matchesKey(data, Key.down) || data === "j") offset = Math.max(0, offset - 1);
-				else if (matchesKey(data, Key.pageUp)) offset += bodyHeight;
-				else if (matchesKey(data, Key.pageDown)) offset = Math.max(0, offset - bodyHeight);
-				else if (matchesKey(data, Key.home) || data === "g") offset = Number.MAX_SAFE_INTEGER;
-				else if (matchesKey(data, Key.end) || data === "G") offset = 0;
-				else if (keybindings.matches(data, "app.thinking.toggle")) {
-					// Same key as Pi's chat: show or hide every thinking run.
-					hideThinking = !hideThinking;
-					overrides.clear();
-					tui.requestRender();
-					return;
-				} else if (data === "x") void registry.stopFromUser(agent);
-				else if (data === "r") registry.resumeFromUser(agent);
-				else return;
-				follow = offset === 0;
-				tui.requestRender();
-			},
-			handleMouse(event: { type: string; button: string; y: number; wheelDelta?: number }) {
-				if (event.type === "wheel" && event.wheelDelta) {
-					offset = Math.max(0, offset - event.wheelDelta);
-					follow = offset === 0;
-					return { handled: true };
-				}
-				if (event.type !== "click" || event.button !== "left") return undefined;
-				const line = bodyStart + event.y - HEADER_LINES;
-				const zone = cache?.zones.find((candidate) => line >= candidate.start && line < candidate.end);
-				if (!zone) return undefined;
-				toggle(zone.key);
-				return { handled: true };
-			},
-			invalidate() { cache = undefined; },
-		};
-	}, { overlay: true, overlayOptions: { width: "100%", maxHeight: "85%", anchor: "center" } });
 }
