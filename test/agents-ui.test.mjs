@@ -125,6 +125,16 @@ test("Down opens the agents picker only when the prompt editor itself has focus 
 	assert.equal(pickers.length, 1);
 	assert.match(pickers[0].render(120).join("\n"), /→ \S abc123 running · task abc123/);
 
+	// Newest first, with each orchestrator's own agents under it, also newest first.
+	const orch = agent("orc001", "waiting");
+	orch.node = { children: [agent("wrk001", "done"), agent("wrk002", "running")] };
+	registry.main.children.push(orch);
+	pickers.length = 0;
+	assert.deepEqual(inputHandler(down), { consume: true });
+	await tick();
+	const order = pickers[0].render(120).filter((line) => /[0-9a-z]{6} (running|done|waiting)/.test(line)).map((line) => line.match(/([0-9a-z]{6}) (running|done|waiting)/)[1]);
+	assert.deepEqual(order, ["orc001", "wrk002", "wrk001", "abc123"]);
+
 	// A dialog had focus when the session started; the next submitted prompt teaches it the prompt editor.
 	focused = { handleInput() {} };
 	await handlers.get("session_start")({ reason: "resume" }, ctx);

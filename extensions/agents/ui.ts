@@ -239,8 +239,9 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 	// --- /agents picker and viewer ---
 	async function openAgents(ctx: ExtensionContext) {
 		const items: { label: string; agent: Agent }[] = [];
+		// Newest first at every level, so the agent you just started is at the top.
 		const visit = (node: Node, depth: number) => {
-			for (const agent of node.children) {
+			for (const agent of [...node.children].reverse()) {
 				items.push({ label: `${"  ".repeat(depth)}${icon(agent.state)} ${agent.id} ${agent.state} · ${firstLine(agent.spec.task, 60)}`, agent });
 				if (agent.node) visit(agent.node, depth + 1);
 			}
