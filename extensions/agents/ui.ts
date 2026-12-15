@@ -81,22 +81,29 @@ function agentRow(agent: Agent, depth: number, at: number, theme: Theme): string
 	return `${"  ".repeat(depth)}${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state, at))} ${theme.fg("accent", agent.id)}  ${parts.join(theme.fg("dim", " · "))}`;
 }
 
-/** Lines for the status widget: active agents as a tree, recently finished ones briefly, queued ones as a count. */
-export function widgetLines(root: Node, at: number, theme: Theme, width: number): string[] {
-	const rows: string[] = [];
+/**
+ * Rows for the status widget: active agents as a tree, recently finished ones briefly, queued ones as a count.
+ * Each agent's row carries the agent, so a click can open it; the queued and "+N more" rows have none.
+ */
+export function widgetRows(root: Node, at: number, theme: Theme, width: number): { line: string; agent?: Agent }[] {
+	const rows: { line: string; agent?: Agent }[] = [];
 	let queued = 0;
 	// Newest first, like /agents.
 	const visit = (node: Node, depth: number) => {
 		for (const agent of [...node.children].reverse()) {
 			if (agent.state === "queued") queued++;
-			else if (ACTIVE.has(agent.state) || (agent.ended !== undefined && at - agent.ended < LINGER_MS)) rows.push(agentRow(agent, depth, at, theme));
+			else if (ACTIVE.has(agent.state) || (agent.ended !== undefined && at - agent.ended < LINGER_MS)) rows.push({ line: agentRow(agent, depth, at, theme), agent });
 			if (agent.node) visit(agent.node, depth + 1);
 		}
 	};
 	visit(root, 0);
-	if (queued) rows.push(theme.fg("dim", `${ICONS.queued} ${queued} queued`));
-	const shown = rows.length > MAX_WIDGET_ROWS ? [...rows.slice(0, MAX_WIDGET_ROWS - 1), theme.fg("dim", `+${rows.length - MAX_WIDGET_ROWS + 1} more`)] : rows;
-	return shown.map((line) => truncateToWidth(line, width));
+	if (queued) rows.push({ line: theme.fg("dim", `${ICONS.queued} ${queued} queued`) });
+	const shown = rows.length > MAX_WIDGET_ROWS ? [...rows.slice(0, MAX_WIDGET_ROWS - 1), { line: theme.fg("dim", `+${rows.length - MAX_WIDGET_ROWS + 1} more`) }] : rows;
+	return shown.map((row) => ({ ...row, line: truncateToWidth(row.line, width) }));
+}
+
+export function widgetLines(root: Node, at: number, theme: Theme, width: number): string[] {
+	return widgetRows(root, at, theme, width).map((row) => row.line);
 }
 
 const italic = (theme: Theme, text: string) => (theme as Theme & { italic?(text: string): string }).italic?.(text) ?? text;
@@ -237,7 +244,24 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 				timer = undefined;
 				return;
 			}
-			ctx.ui.setWidget("agents", (_tui, theme) => ({ render: (width: number) => widgetLines(registry.main, Date.now(), theme, width), invalidate() {} }));
+			ctx.ui.setWidget("agents", (_tui, theme) => {
+				let rows: { line: string; agent?: Agent }[] = [];
+				return {
+					render: (width: number) => (rows = widgetRows(registry.main, Date.now(), theme, width)).map((row) => row.line),
+					// A click on an agent's row opens it; on the queued or "+N more" row, the /agents picker.
+					handleMouse: (event: { type: string; button: string; y: number }) => {
+						const row = rows[event.y];
+						if (!row || event.button !== "left") return undefined;
+						if (event.type === "click") {
+							const current = registry.context();
+							if (current) void (row.agent ? openViewer(current, registry, row.agent) : openAgents(current));
+						}
+						// Claiming the press keeps Pi from starting a text selection on these lines.
+						return event.type === "press" || event.type === "click" ? { handled: true } : undefined;
+					},
+					invalidate() {},
+				};
+			});
 		} catch { return; /* a replaced session's context can no longer draw */ }
 		if (!timer) {
 			timer = setInterval(refresh, 1000);

@@ -222,3 +222,31 @@ test("paths in the home folder show as ~", () => {
 	const lines = widgetLines({ children: [agent("hom001", "running", { activity: `read ${home}/Projects/a.ts`, spec: { task: `Fix ${home}/Projects/b.ts` } })] }, 1000, theme, 200);
 	assert.match(lines[0], /read ~\/Projects\/a\.ts · Fix ~\/Projects\/b\.ts$/);
 });
+
+test("clicking an agent's status line opens it; clicking the queued line opens the picker", async () => {
+	const handlers = new Map(), widgets = new Map(), opened = [];
+	const pi = { registerMessageRenderer() {}, registerCommand() {}, getCommands: () => [], on: (name, handler) => handlers.set(name, handler) };
+	const ctx = {
+		mode: "tui",
+		ui: {
+			setWidget: (key, factory) => widgets.set(key, typeof factory === "function" ? factory({ getFocusedComponent: () => undefined, requestRender() {} }, theme) : undefined),
+			onTerminalInput: () => () => {},
+			custom: (_factory, options) => { opened.push(options?.overlay ? "viewer" : "picker"); return new Promise(() => {}); },
+			notify() {},
+		},
+	};
+	const registry = { main: { children: [agent("old001", "running"), agent("new001", "running"), agent("que001", "queued")] }, agents: new Map(), listeners: new Set(), context: () => ctx, stopFromUser() {}, resumeFromUser() {} };
+	for (const a of registry.main.children) registry.agents.set(a.id, a);
+	registerAgentsUi(pi, registry);
+	await handlers.get("session_start")({ reason: "startup" }, ctx);
+	for (const listener of registry.listeners) listener();
+	const widget = widgets.get("agents");
+	assert.deepEqual(widget.render(120).map((line) => line.match(/\w{3}\d{3}|queued/)[0]), ["new001", "old001", "queued"]);
+	assert.deepEqual(widget.handleMouse({ type: "press", button: "left", y: 1 }), { handled: true }, "the press is claimed so no text selection starts");
+	assert.deepEqual(widget.handleMouse({ type: "click", button: "left", y: 1 }), { handled: true });
+	assert.equal(widget.handleMouse({ type: "click", button: "right", y: 1 }), undefined);
+	assert.equal(widget.handleMouse({ type: "click", button: "left", y: 5 }), undefined, "below the rows");
+	widget.handleMouse({ type: "click", button: "left", y: 2 });
+	await tick();
+	assert.deepEqual(opened.sort(), ["picker", "viewer"], "one viewer for the agent row, one picker for the queued row");
+});
