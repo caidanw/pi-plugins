@@ -67,8 +67,9 @@ function detail(agent: Agent): string {
 	return agent.state;
 }
 
+/** Most important first: state, id, time, what it's doing now. The task goes last and fills the rest of the line. */
 function agentRow(agent: Agent, depth: number, at: number, theme: Theme): string {
-	const parts = [firstLine(agent.spec.task, 32), detail(agent), formatDuration((agent.ended ?? at) - agent.created), formatTokens(agent.tokens)];
+	const parts = [formatDuration((agent.ended ?? at) - agent.created), oneLine(detail(agent), 40), firstLine(agent.spec.task, Infinity)];
 	return `${"  ".repeat(depth)}${theme.fg(COLORS[agent.state] ?? "dim", icon(agent.state, at))} ${theme.fg("accent", agent.id)}  ${parts.join(theme.fg("dim", " · "))}`;
 }
 
@@ -76,8 +77,9 @@ function agentRow(agent: Agent, depth: number, at: number, theme: Theme): string
 export function widgetLines(root: Node, at: number, theme: Theme, width: number): string[] {
 	const rows: string[] = [];
 	let queued = 0;
+	// Newest first, like /agents.
 	const visit = (node: Node, depth: number) => {
-		for (const agent of node.children) {
+		for (const agent of [...node.children].reverse()) {
 			if (agent.state === "queued") queued++;
 			else if (ACTIVE.has(agent.state) || (agent.ended !== undefined && at - agent.ended < LINGER_MS)) rows.push(agentRow(agent, depth, at, theme));
 			if (agent.node) visit(agent.node, depth + 1);

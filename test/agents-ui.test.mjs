@@ -18,12 +18,14 @@ test("status lines show active agents as a tree, recent results briefly, and que
 	const root = { children: [orch, agent("don001", "done", { ended: at - 1000 }), agent("old001", "done", { ended: at - 60_000 })] };
 	const lines = widgetLines(root, at, theme, 200);
 	assert.deepEqual(lines.map((line) => line.replace(/^(\s*)\S/, "$1#")), [
-		"# orch01  Build the calculator · waiting on 3 · 2m05s · 1.5k",
-		"  # wrk001  task wrk001 · $ npm test · 2m05s · 1.5k",
-		"  # wrk002  task wrk002 · \"Which DOM id?\" · 2m05s · 1.5k",
-		"# don001  task don001 · done · 2m04s · 1.5k",
+		"# don001  2m04s · done · task don001",
+		"# orch01  2m05s · waiting on 3 · Build the calculator",
+		"  # wrk002  2m05s · \"Which DOM id?\" · task wrk002",
+		"  # wrk001  2m05s · $ npm test · task wrk001",
 		"# 1 queued",
 	]);
+	const long = widgetLines({ children: [agent("lng001", "running", { spec: { task: "word ".repeat(100) } })] }, at, theme, 120);
+	assert.equal(visibleWidth(long[0]), 120, "the task fills the rest of the line");
 	assert.ok(widgetLines(root, at, theme, 20).every((line) => visibleWidth(line) <= 20));
 	const crowd = { children: Array.from({ length: 9 }, (_, i) => agent(`a${i}`, "running")) };
 	const crowded = widgetLines(crowd, at, theme, 200);
