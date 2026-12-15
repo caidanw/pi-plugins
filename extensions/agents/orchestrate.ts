@@ -29,7 +29,7 @@ export function orchestratorBrief(brief: string, models: readonly { provider: st
 	const list = [...byProvider].map(([provider, ids]) => `- ${provider}: ${ids.join(", ")}`).join("\n");
 	return [
 		`Read and follow the playbook at ${dir}orchestrator.md first.`,
-		`Write the contract to ${contract}.`,
+		`If the job needs a contract, write it to ${contract}.`,
 		"",
 		brief.trim(),
 		"",
@@ -40,7 +40,7 @@ export function orchestratorBrief(brief: string, models: readonly { provider: st
 
 /** The tool's result: what the main session does while the orchestrator runs. */
 export function orchestrateGuidance(id: string, contract: string): string {
-	return `Started orchestrator ${id}. Its contract will be at ${contract}. Tell the user in one line that it started, then end your turn.
+	return `Started orchestrator ${id}. Its contract, if the job needs one, will be at ${contract}. Tell the user in one line that it started, then end your turn.
 - Its final report is the only result that wakes you; check agent_status only when the user asks.
 - Keep answering the user's other messages normally.
 - If it asks a question, answer from this conversation when the answer is here; otherwise ask the user and send their answer with agent_send.

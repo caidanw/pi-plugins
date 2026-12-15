@@ -64,7 +64,7 @@ test("agent_orchestrate starts an orchestrator on the main model with the playbo
 	const result = await h.tools.get("agent_orchestrate").execute("c", { brief: "Build add.js and mul.js in /tmp/calc. Done when node test.js passes." }, undefined, undefined, h.ctx);
 	await tick();
 	const [id] = ids(result);
-	assert.match(text(result), new RegExp(`^Started orchestrator ${id}\\. Its contract will be at `));
+	assert.match(text(result), new RegExp(`^Started orchestrator ${id}\\. Its contract, if the job needs one, will be at `));
 	assert.match(text(result), /final report is the only result that wakes you/);
 	const { options } = h.children.get(id);
 	const { spec } = options.start;
@@ -75,10 +75,10 @@ test("agent_orchestrate starts an orchestrator on the main model with the playbo
 	assert.equal(spec.thinking, "high");
 	assert.equal(spec.noSkills, true, "a manager doesn't need the skills list");
 	assert.deepEqual(spec.tools, ["read", "bash", "write"], "the orchestrator's tool set, limited to tools that exist (the fake Pi has no web tools yet)");
-	const contract = spec.task.match(/^Write the contract to (\S+)\.$/m)?.[1];
+	const contract = spec.task.match(/^If the job needs a contract, write it to (\S+)\.$/m)?.[1];
 	assert.match(contract, /^\/tmp\/agents-test\/subagents\/main-1\/contracts\/.+\.md$/, "contracts live beside the transcripts");
 	assert.ok(existsSync(dirname(contract)));
-	assert.match(text(result), new RegExp(`Its contract will be at ${contract.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+	assert.match(text(result), new RegExp(`Its contract, if the job needs one, will be at ${contract.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 	const playbook = spec.task.match(/^Read and follow the playbook at (\S+) first\./)?.[1];
 	assert.ok(playbook && isAbsolute(playbook) && existsSync(playbook), `playbook path ${playbook}`);
 	assert.match(await readFile(playbook, "utf8"), /^# Orchestrator playbook/);
