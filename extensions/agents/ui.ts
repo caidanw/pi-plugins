@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
 import { Box, Key, matchesKey, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { Agent, Node } from "../agents.ts";
 import { ASK, NOTE, RESULT, type ResultDetails } from "./store.ts";
@@ -23,8 +24,15 @@ export function formatDuration(ms: number): string {
 }
 
 /** One line of text, at most `max` characters. */
+const HOME = new RegExp(`${homedir().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`, "g");
+
+/** Paths in the home folder as `~/…`, for display. */
+export function tildify(text: string): string {
+	return text.replace(HOME, "~");
+}
+
 export function oneLine(text: string, max = 80): string {
-	const line = text.replace(/\s+/g, " ").trim();
+	const line = tildify(text).replace(/\s+/g, " ").trim();
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
@@ -171,7 +179,7 @@ export function renderers(name: string) {
 		renderCall: (args: unknown, theme: Theme) => new Text(theme.fg("accent", callLine(name, args)), 0, 0),
 		renderResult: (result: { content?: { type: string; text?: string }[] }, options: { expanded?: boolean }, theme: Theme) => {
 			const text = result.content?.map((block) => block.text ?? "").join("\n") ?? "";
-			return new Text(theme.fg("dim", options.expanded ? text : firstLine(text, 100)), 0, 0);
+			return new Text(theme.fg("dim", options.expanded ? tildify(text) : firstLine(text, 100)), 0, 0);
 		},
 	};
 }
@@ -198,19 +206,19 @@ export function registerAgentsUi(pi: ExtensionAPI, registry: Registry) {
 	pi.registerMessageRenderer(RESULT, (message, { expanded, outputPad }, theme) => {
 		const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
 		const summary = resultSummary(message.details as ResultDetails | undefined, theme);
-		box.addChild(new Text(expanded ? `${summary[0]}\n\n${message.content}` : summary.join("\n"), 0, 0));
+		box.addChild(new Text(expanded ? `${summary[0]}\n\n${tildify(String(message.content))}` : summary.join("\n"), 0, 0));
 		return box;
 	});
 	pi.registerMessageRenderer(ASK, (message, { outputPad }, theme) => {
 		const details = message.details as { id: string; question: string } | undefined;
 		const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
-		box.addChild(new Text(`${theme.fg("warning", "?")} ${theme.fg("accent", details?.id ?? "agent")} asks: ${details?.question ?? message.content}`, 0, 0));
+		box.addChild(new Text(`${theme.fg("warning", "?")} ${theme.fg("accent", details?.id ?? "agent")} asks: ${tildify(String(details?.question ?? message.content))}`, 0, 0));
 		return box;
 	});
 	pi.registerMessageRenderer(ORCHESTRATE_MESSAGE, (message, { expanded, outputPad }, theme) => {
 		const goal = (message.details as { goal?: string } | undefined)?.goal ?? "";
 		const box = new Box(outputPad, 1, (text) => theme.bg("customMessageBg", text));
-		box.addChild(new Text(`${theme.fg("accent", "◆ Orchestrate:")} ${goal}${expanded ? `\n\n${message.content}` : ""}`, 0, 0));
+		box.addChild(new Text(`${theme.fg("accent", "◆ Orchestrate:")} ${tildify(goal)}${expanded ? `\n\n${tildify(String(message.content))}` : ""}`, 0, 0));
 		return box;
 	});
 	pi.registerMessageRenderer(NOTE, (message, { outputPad }, theme) => new Text(theme.fg("muted", String(message.content)), outputPad, 0));

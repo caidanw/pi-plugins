@@ -1,10 +1,9 @@
 /** The conversation viewer: one agent's run, drawn with the same components as Pi's own chat. */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { homedir } from "node:os";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Agent } from "../agents.ts";
 import { readMessages } from "./store.ts";
-import { COLORS, firstLine, formatDuration, formatTokens, icon, oneLine, type Registry, type Theme, type ThinkingState, type ThinkingZone, toolLine, transcript } from "./ui.ts";
+import { COLORS, firstLine, formatDuration, formatTokens, icon, oneLine, type Registry, tildify, type Theme, type ThinkingState, type ThinkingZone, toolLine, transcript } from "./ui.ts";
 
 type Component = { render(width: number): readonly string[]; invalidate(): void; handleMouse?(event: any): any };
 type Keybindings = { matches(data: string, id: string): boolean; getKeys(id: string): string[] };
@@ -55,11 +54,10 @@ export function headerLines(agent: Agent, width: number, theme: Theme & { bold?(
 		: agent.state === "waiting" ? `waiting on ${agent.node?.children.filter((child) => ["queued", "running", "asking", "waiting"].includes(child.state)).length ?? 0} agents`
 		: agent.error ? `error: ${oneLine(agent.error, 60)}` : undefined;
 	const left = timeLeft(agent, at);
-	const cwd = agent.spec.cwd.startsWith(homedir()) ? `~${agent.spec.cwd.slice(homedir().length)}` : agent.spec.cwd;
 	const facts = [
 		agent.spec.model.split("/").pop(), `thinking ${agent.spec.thinking}`, formatDuration((agent.ended ?? at) - agent.created),
-		`${formatTokens(agent.tokens)} tokens`, agent.cost ? `$${agent.cost.toFixed(2)}` : undefined, cwd,
-		agent.spec.files?.length ? `writes ${agent.spec.files.join(", ")}` : undefined,
+		`${formatTokens(agent.tokens)} tokens`, agent.cost ? `$${agent.cost.toFixed(2)}` : undefined, tildify(agent.spec.cwd),
+		agent.spec.files?.length ? `writes ${tildify(agent.spec.files.join(", "))}` : undefined,
 		left !== undefined ? `${formatDuration(left)} left` : undefined,
 	].filter(Boolean).join(" · ");
 	return [

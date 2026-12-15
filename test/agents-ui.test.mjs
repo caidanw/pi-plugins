@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { agentPicker, callLine, MAX_WIDGET_ROWS, PICKER_ROWS, registerAgentsUi, resultSummary, toolLine, transcript, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
+import { homedir } from "node:os";
+import { agentPicker, callLine, MAX_WIDGET_ROWS, PICKER_ROWS, registerAgentsUi, resultSummary, tildify, toolLine, transcript, transcriptLines, widgetLines } from "../extensions/agents/ui.ts";
 import { harness, ids, tick } from "./agents-harness.mjs";
 
 const theme = { fg: (_color, text) => text, bg: (_color, text) => text };
@@ -212,4 +213,12 @@ test("the viewer header says it's a subagent and shows what it's doing and its b
 	const doneLines = headerLines(done, 120, theme, 99_000);
 	assert.match(doneLines[0], /from main $/);
 	assert.doesNotMatch(doneLines[2], /now:|left/);
+});
+
+test("paths in the home folder show as ~", () => {
+	const home = homedir();
+	assert.equal(tildify(`In ${home}/Projects/x, read ${home}/a.md and ${home}`), "In ~/Projects/x, read ~/a.md and ~");
+	assert.equal(tildify(`${home}x/y`), `${home}x/y`, "a sibling folder with a longer name stays as it is");
+	const lines = widgetLines({ children: [agent("hom001", "running", { activity: `read ${home}/Projects/a.ts`, spec: { task: `Fix ${home}/Projects/b.ts` } })] }, 1000, theme, 200);
+	assert.match(lines[0], /read ~\/Projects\/a\.ts · Fix ~\/Projects\/b\.ts$/);
 });
