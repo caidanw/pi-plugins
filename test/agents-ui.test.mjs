@@ -138,6 +138,13 @@ test("Down opens the agents picker only when the prompt editor itself has focus 
 	const order = pickers[0].render(120).filter((line) => /[0-9a-z]{6} (running|done|waiting)/.test(line)).map((line) => line.match(/([0-9a-z]{6}) (running|done|waiting)/)[1]);
 	assert.deepEqual(order, ["orc001", "wrk002", "wrk001", "abc123"]);
 
+	// The task fills the picker's width, cut only at the edge.
+	registry.main.children.push(agent("lng001", "running", { spec: { task: "word ".repeat(100) } }));
+	pickers.length = 0;
+	inputHandler(down);
+	await tick();
+	assert.equal(visibleWidth(pickers[0].render(120).find((line) => line.includes("lng001"))), 120);
+
 	// A dialog had focus when the session started; the next submitted prompt teaches it the prompt editor.
 	focused = { handleInput() {} };
 	await handlers.get("session_start")({ reason: "resume" }, ctx);
