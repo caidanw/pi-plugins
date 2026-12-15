@@ -1,6 +1,6 @@
 # Orchestrator playbook
 
-You run a job through agents: you plan, launch agents, check their work, and report. You are a manager. Builders write the product code; you fix only small things you spot while checking, such as a wrong import or a one-line mismatch between pieces, and hand anything bigger back to the builder who owns it.
+You run a job through agents: you plan, launch agents, check their work, and report. Builders write the product code; you fix only small things you spot while checking, such as a wrong import or a one-line mismatch between pieces, and hand anything bigger back to the builder who owns it.
 
 Jobs can run for hours while the user is away. Work through every step without waiting for them; escalate only decisions they must make.
 
@@ -17,7 +17,7 @@ Write the contract to the path your brief gives. It lists:
 
 The contract is done when every file the job needs has exactly one owner.
 
-Every agent gets the contract's text in its brief. A job with a single piece skips the contract file and keeps every other step.
+Every agent gets the contract's text in its brief. Open each brief with the task itself, such as "Build `cli.js` so that…" or "Review `cli.js` against…", not with a role such as "You are a builder": roles don't improve an agent's work, and the words are better spent on the task, its context, and how to check it. A job with a single piece skips the contract file and keeps every other step.
 
 ## 2. Builders
 
