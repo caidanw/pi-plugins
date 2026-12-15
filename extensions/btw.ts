@@ -28,8 +28,8 @@ export function registerBtw(pi: ExtensionAPI, worker: (options: WorkerOptions) =
 		if (active !== job || job.ctx.mode !== "tui") return;
 		job.ctx.ui.setWidget("btw", (_tui, theme) => ({
 			render: (width) => [
-				truncateToWidth(theme.fg("accent", `btw · ${status} · ${Math.floor((Date.now() - job.started) / 1_000)}s`), width),
-				truncateToWidth(theme.fg("muted", `  ${sanitize(job.activity).replace(/\s+/g, " ")}`), width),
+				truncateToWidth(theme.fg("accent", `btw · ${status} · ${Math.floor((Date.now() - job.started) / 1_000)}s`), width, "…"),
+				truncateToWidth(theme.fg("muted", `  ${sanitize(job.activity).replace(/\s+/g, " ")}`), width, "…"),
 			],
 			invalidate() {},
 		}));

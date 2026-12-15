@@ -99,7 +99,7 @@ export function widgetRows(root: Node, at: number, theme: Theme, width: number):
 	visit(root, 0);
 	if (queued) rows.push({ line: theme.fg("dim", `${ICONS.queued} ${queued} queued`) });
 	const shown = rows.length > MAX_WIDGET_ROWS ? [...rows.slice(0, MAX_WIDGET_ROWS - 1), { line: theme.fg("dim", `+${rows.length - MAX_WIDGET_ROWS + 1} more`) }] : rows;
-	return shown.map((row) => ({ ...row, line: truncateToWidth(row.line, width) }));
+	return shown.map((row) => ({ ...row, line: truncateToWidth(row.line, width, "…") }));
 }
 
 export function widgetLines(root: Node, at: number, theme: Theme, width: number): string[] {
@@ -361,7 +361,7 @@ export function agentPicker(
 			const position = items.length > PICKER_ROWS ? theme.fg("muted", `  (${index + 1}/${items.length})`) : undefined;
 			const hint = `${keys("tui.select.up", "tui.select.down")} navigate · ${keys("tui.select.confirm")} open · ${keys("tui.select.cancel")} or ${keys("tui.select.up")} on the first agent closes`;
 			return [theme.fg("dim", "─".repeat(width)), ` ${theme.fg("accent", "Agents")}`, ...rows.map((row) => ` ${row}`), ...(position ? [position] : []), ` ${theme.fg("dim", hint)}`, theme.fg("dim", "─".repeat(width))]
-				.map((line) => truncateToWidth(line, width));
+				.map((line) => truncateToWidth(line, width, "…"));
 		},
 		handleInput(data: string) {
 			if (keybindings.matches(data, "tui.select.up") || data === "k") {

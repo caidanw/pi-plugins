@@ -27,6 +27,7 @@ test("status lines show active agents as a tree, recent results briefly, and que
 	]);
 	const long = widgetLines({ children: [agent("lng001", "running", { spec: { task: "word ".repeat(100) } })] }, at, theme, 120);
 	assert.equal(visibleWidth(long[0]), 120, "the task fills the rest of the line");
+	assert.ok(long[0].includes("…") && !long[0].includes("..."), "cut with one ellipsis character, not three dots");
 	assert.ok(widgetLines(root, at, theme, 20).every((line) => visibleWidth(line) <= 20));
 	const crowd = { children: Array.from({ length: 9 }, (_, i) => agent(`a${i}`, "running")) };
 	const crowded = widgetLines(crowd, at, theme, 200);
