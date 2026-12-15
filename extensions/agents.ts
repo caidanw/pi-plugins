@@ -593,7 +593,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 		if (auto) ctx.ui.notify(`Resumed ${interrupted.length} agent${interrupted.length === 1 ? "" : "s"} after reload.`, "info");
 		if (choice !== "Resume all") {
 			const ids = main.children.filter((agent) => agent.state === "interrupted").map((agent) => agent.id);
-			if (ids.length) main.deliver({ customType: NOTE, content: `Agents ${ids.join(", ")} were interrupted when Pi stopped and were left stopped. Resume one with agent_send.` }, false);
+			if (ids.length) main.deliver({ customType: NOTE, details: { ids }, content: `Agents ${ids.join(", ")} were interrupted when Pi stopped and were left stopped. Resume one with agent_send.` }, false);
 			return;
 		}
 		for (const agent of interrupted) {
@@ -663,7 +663,7 @@ export function registerAgents(pi: ExtensionAPI, deps: AgentsDeps = defaultDeps)
 			if (!(await stopAgent(agent, "stopped", "stopped by the user"))) return;
 			const parent = agent.parent.agent;
 			const wake = parent?.state === "waiting" && !parent.node!.children.some(isActive);
-			agent.parent.deliver({ customType: NOTE, content: `Agent ${agent.id} was stopped by the user.` }, wake);
+			agent.parent.deliver({ customType: NOTE, details: { ids: [agent.id] }, content: `Agent ${agent.id} was stopped by the user.` }, wake);
 		},
 		resumeFromUser(agent: Agent) {
 			if (!isActive(agent)) resume(agent, agent.path ? "Continue your task." : undefined);
