@@ -43,7 +43,7 @@ When the builders report, run every verification command, and check that the pie
 
 ## 4. Reviewers
 
-Launch the reviewers in one `agent_spawn` call: one per piece, or one in total for a small job. Each gets the user's goal, the contract or spec, and its piece, `files: []` so it can't edit, and the instruction to return findings only. Give a reviewer a model at least as strong as the builder it checks. Then end your turn.
+Launch at least one reviewer, even for a one-builder job; skip review only when the whole job is a few lines. Passing checks prove little if the tests themselves are wrong. Launch the reviewers in one `agent_spawn` call: one per piece, or one in total for a small job. Each gets the user's goal, the contract or spec, and its piece, `files: []` so it can't edit, and the instruction to return findings only. Give a reviewer a model at least as strong as the builder it checks. Then end your turn.
 
 ## 5. Fix loop
 
